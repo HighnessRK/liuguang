@@ -68,6 +68,13 @@ String canvasPrompt(String original, GenerationOptions options) =>
         : options.width > options.height
         ? '横向构图，不能生成竖向画面'
         : '正方形构图'}。保持原提示词的主体和创作意图。画面自然铺满画布四边，去掉无意的白边、信箱边和装饰相框。';
+bool usesTinySnowImages(EndpointConfig config) =>
+    const {
+      'tinysnow.one',
+      'api.tinysnow.one',
+    }.contains(Uri.tryParse(config.baseUrl)?.host.toLowerCase()) &&
+    config.model.toLowerCase().startsWith('gpt-image-');
+
 bool usesSuixiangTasks(EndpointConfig config) =>
     {
       'www.sui-xiang.net',
@@ -110,6 +117,16 @@ Map<String, dynamic> imagePayload(
     if (config.model.contains('dall-e-3')) {
       result['quality'] = options.quality == 'high' ? 'hd' : 'standard';
     }
+  }
+  if (usesTinySnowImages(config)) {
+    result['quality'] = options.quality == 'auto' ? 'high' : options.quality;
+    result['response_format'] = 'b64_json';
+    result['output_format'] =
+        const {'png', 'jpeg', 'gif'}.contains(options.format)
+        ? options.format
+        : 'auto';
+    result.remove('output_compression');
+    result.remove('moderation');
   }
   for (final entry in options.advanced.entries) {
     if (!{
@@ -262,8 +279,29 @@ class StudioApi {
     String operation = '文生图',
     void Function(String)? onStage,
     Future<void> Function(ImageReply)? onResult,
+  }) => generateAt(
+    prompt: prompt,
+    options: options,
+    inputs: inputs,
+    mask: mask,
+    cancelToken: cancelToken,
+    operation: operation,
+    onStage: onStage,
+    onResult: onResult,
+  );
+
+  Future<ImageReply> generateAt({
+    required String prompt,
+    required GenerationOptions options,
+    List<String> inputs = const [],
+    Uint8List? mask,
+    CancelToken? cancelToken,
+    String operation = '文生图',
+    EndpointConfig? endpointOverride,
+    void Function(String)? onStage,
+    Future<void> Function(ImageReply)? onResult,
   }) async {
-    final config = store.imageApi.snapshot();
+    final config = (endpointOverride ?? store.imageApi).snapshot();
     if (!config.ready) {
       throw StudioException('请在「设置 → 模型连接」填写生图地址、Key 和模型');
     }
@@ -305,13 +343,23 @@ class StudioApi {
     int? status;
     var cancelled = false;
     final validatesGif = options.format == 'gif' && onResult != null;
+    final task = StudioImageNotification(operation);
+    String? lastStage;
+    void stage(String label) {
+      if (label == lastStage) return;
+      lastStage = label;
+      onStage?.call(label);
+      task.update(label);
+    }
+
     try {
+      stage('正在准备生成规格 · ${options.size} · ${options.count} 张');
       dynamic data;
       final prepared = <Map<String, dynamic>>[];
       if (inputs.length > 9) throw StudioException('底图与参考图合计不能超过九张');
       for (var i = 0; i < inputs.length; i++) {
         if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
-        onStage?.call('正在准备图片副本');
+        stage('正在准备参考图 ${i + 1}/${inputs.length}');
         prepared.add(
           await compute(prepareImageInput, {
             'bytes': await File(inputs[i]).readAsBytes(),
@@ -320,8 +368,9 @@ class StudioApi {
         );
       }
       if (cancelToken?.isCancelled == true) throw cancelToken!.cancelError!;
-      onStage?.call('正在提交任务');
-      if (config.protocol == ApiProtocol.chatImage) {
+      stage('正在提交生成请求');
+      if (config.protocol == ApiProtocol.chatImage &&
+          !usesTinySnowImages(config)) {
         final content = <Map<String, dynamic>>[
           {
             'type': 'text',
@@ -342,6 +391,9 @@ class StudioApi {
           apiUri(config.baseUrl, 'chat/completions'),
           options: _auth(config),
           cancelToken: cancelToken,
+          onSendProgress: (sent, total) {
+            if (total > 0 && sent >= total) stage('请求已发送 · 等待模型生成');
+          },
           data: {
             'model': config.model,
             'messages': [
@@ -364,7 +416,9 @@ class StudioApi {
             final bytes = prepared[i]['bytes'] as Uint8List;
             form.files.add(
               MapEntry(
-                inputs.length == 1 ? 'image' : 'image[]',
+                inputs.length == 1 || usesTinySnowImages(config)
+                    ? 'image'
+                    : 'image[]',
                 MultipartFile.fromBytes(
                   bytes,
                   filename: 'input_$i.${imageExtension(bytes)}',
@@ -401,6 +455,22 @@ class StudioApi {
             data: body,
             options: _auth(config),
             cancelToken: cancelToken,
+            onSendProgress: (sent, total) {
+              if (total <= 0) return;
+              if (sent >= total) {
+                stage(async ? '请求已提交 · 等待任务号' : '请求已发送 · 等待模型生成');
+              } else {
+                stage('正在上传请求 · ${(sent * 100 / total).floor()}%');
+              }
+            },
+            onReceiveProgress: (received, total) {
+              if (!async && received > 0)
+                stage(
+                  total > 0
+                      ? '正在接收响应 · ${(received * 100 / total).round()}%'
+                      : '正在接收响应 · ${(received / 1024).round()} KB',
+                );
+            },
           );
         } on DioException catch (error) {
           // Fall back only when the server explicitly says no task was created.
@@ -412,7 +482,7 @@ class StudioApi {
             rethrow;
           }
           async = false;
-          onStage?.call('正在通过兼容接口处理');
+          stage('异步不可用 · 正在通过兼容接口处理');
           response = await dio.postUri(
             apiUri(config.baseUrl, endpoint),
             data: body is FormData ? body.clone() : body,
@@ -421,20 +491,31 @@ class StudioApi {
           );
         }
         data = response.data;
-        onStage?.call('模型正在处理，请稍候');
         if (async) {
-          final id = data is Map ? data['id']?.toString() : null;
+          final initial = data is Map ? data : const {};
+          final id = initial['id']?.toString();
           if (id == null || !RegExp(r'^[A-Za-z0-9_-]{1,200}$').hasMatch(id)) {
-            throw StudioException('异步接口未返回有效任务号，请检查服务商是否已启用异步接口');
+            throw StudioException('异步接口未返回有效任务号');
           }
+          final knownPoll = apiUri(config.baseUrl, 'images/tasks/$id');
+          final advertised = initial['poll_url'];
+          final candidate = advertised is String
+              ? knownPoll.resolve(advertised)
+              : knownPoll;
+          final pollUri =
+              candidate.scheme == knownPoll.scheme &&
+                  candidate.host == knownPoll.host &&
+                  candidate.port == knownPoll.port &&
+                  candidate.userInfo.isEmpty &&
+                  candidate.path.endsWith('/images/tasks/$id')
+              ? candidate
+              : knownPoll;
+          stage('任务已受理 · 等待服务端开始');
           final deadline = DateTime.now().add(const Duration(minutes: 8));
+          var attempts = 0;
           while (true) {
-            if (cancelToken?.isCancelled == true) {
-              throw cancelToken!.cancelError!;
-            }
-            onStage?.call('模型正在处理，请稍候');
             if (DateTime.now().isAfter(deadline)) {
-              throw StudioException('任务等待超时，服务端可能仍在处理；请到服务商控制台查询，避免重复扣费');
+              throw StudioException('等待超时，任务可能仍在处理。请先在服务商控制台查询，避免重复提交');
             }
             await Future.any<void>([
               Future<void>.delayed(pollInterval),
@@ -442,42 +523,45 @@ class StudioApi {
                 cancelToken.whenCancel.then<void>((e) => throw e),
             ]);
             final poll = await dio.getUri(
-              apiUri(config.baseUrl, 'images/tasks/$id'),
-              options: _auth(config),
+              pollUri,
+              options: _auth(config)..followRedirects = false,
               cancelToken: cancelToken,
             );
             if (poll.data is! Map) throw StudioException('任务状态格式不正确');
-            final task = poll.data as Map;
-            final rawProgress = task['progress'];
-            final progress = rawProgress is num
-                ? rawProgress.toDouble()
-                : double.tryParse('$rawProgress');
-            if (progress != null && progress >= 0 && progress <= 100) {
-              onStage?.call(
-                '模型处理中 ${(progress <= 1 ? progress * 100 : progress).round()}%',
-              );
-            }
-            if (task['status'] == 'failed' || task['status'] == 'cancelled') {
-              final error = task['error'];
+            final state = poll.data as Map;
+            final status = state['status']?.toString().toLowerCase();
+            if (const {'failed', 'cancelled', 'canceled'}.contains(status)) {
+              final error = state['error'];
               throw StudioException(
-                error is Map
-                    ? (error['message'] ?? '图片任务失败').toString()
-                    : (error ?? '图片任务失败').toString(),
+                (error is Map
+                        ? error['message'] ?? '图片任务失败'
+                        : error ?? '图片任务失败')
+                    .toString(),
               );
             }
-            if (task['status'] == 'completed') {
-              data = task['result'] is Map
-                  ? Map<String, dynamic>.from(task['result'])
-                  : {
-                      'data': [
-                        {'url': task['image_url']},
-                      ],
-                    };
-              if (task['usage'] is Map && data['usage'] == null) {
-                data['usage'] = task['usage'];
+            if (status == 'completed') {
+              stage('服务端已完成 · 准备取回图片');
+              final result = state['result'];
+              data = result is Map
+                  ? Map<String, dynamic>.from(result)
+                  : <String, dynamic>{};
+              if ((data['data'] is! List || (data['data'] as List).isEmpty) &&
+                  state['image_url'] is String) {
+                data['data'] = [
+                  {'url': state['image_url']},
+                ];
               }
+              if (state['usage'] is Map) data['usage'] ??= state['usage'];
               break;
             }
+            attempts++;
+            final text = switch (status) {
+              'pending' || 'queued' => '服务端排队中',
+              'in_progress' || 'running' || 'processing' => '模型正在生成',
+              _ => '等待服务端返回结果',
+            };
+            final pct = providerProgress(state['progress']);
+            stage('$text · 第 $attempts 次查询${pct == null ? '' : ' $pct%'}');
           }
         }
       }
@@ -487,10 +571,11 @@ class StudioApi {
       if (data['usage'] is Map) {
         usage = Map<String, dynamic>.from(data['usage']);
       }
-      onStage?.call('正在接收处理结果');
+      stage('正在读取图片结果');
       final images = await extractImages(
         Map<String, dynamic>.from(data),
         cancelToken,
+        onStage: stage,
       );
       if (images.isEmpty) {
         throw StudioException('接口没有返回图片，可能选择了对话模型或错误的图片协议');
@@ -500,6 +585,7 @@ class StudioApi {
           : images;
       receivedCount = limited.length;
       final result = ImageReply(limited);
+      stage('已收到 $receivedCount 张图片 · 正在处理结果');
       await onResult?.call(result);
       count = receivedCount;
       return result;
@@ -524,6 +610,7 @@ class StudioApi {
             : failure.replaceAll(config.key, '[已隐藏 Key]'),
       );
     } finally {
+      task.finish(failure == null ? '处理完成' : (cancelled ? '已取消' : '处理失败'));
       watch.stop();
       await _record(
         config,
@@ -543,8 +630,9 @@ class StudioApi {
 
   Future<List<Uint8List>> extractImages(
     Map<String, dynamic> data,
-    CancelToken? token,
-  ) async {
+    CancelToken? token, {
+    void Function(String)? onStage,
+  }) async {
     final refs = <String>[];
     for (final item in (data['data'] as List? ?? [])) {
       if (item is Map) {
@@ -580,7 +668,9 @@ class StudioApi {
       }
     }
     final results = <Uint8List>[];
-    for (final ref in refs.toSet().take(16)) {
+    final unique = refs.toSet().take(16).toList();
+    for (final (i, ref) in unique.indexed) {
+      onStage?.call('正在读取第 ${i + 1}/${unique.length} 张图片');
       if (token?.isCancelled == true) {
         throw token!.cancelError!;
       }
@@ -972,5 +1062,58 @@ Future<void> endProcessing({bool local = false}) async {
     }
   } on PlatformException {
     /* Cleanup must not hide the original task outcome. */
+  }
+}
+
+int? providerProgress(Object? raw) {
+  final input = raw?.toString().trim() ?? '';
+  final marked = input.endsWith('%');
+  final value = double.tryParse(
+    marked ? input.substring(0, input.length - 1) : input,
+  );
+  if (value == null || !value.isFinite || value < 0 || value > 100) return null;
+  return ((!marked && value > 0 && value < 1) ? value * 100 : value).round();
+}
+
+class StudioImageNotification {
+  StudioImageNotification(this.title) : id = ++_nextId;
+
+  static int _nextId = 0;
+  final String title;
+  final int id;
+  String? _last;
+  final _elapsed = Stopwatch()..start();
+  int _lastUpdate = -200;
+  static const _channel = MethodChannel('liuguang/native');
+
+  void update(String detail) {
+    if (!Platform.isAndroid || _last == detail) return;
+    final match = RegExp(r' (\d+)%$').firstMatch(detail);
+    final now = _elapsed.elapsedMilliseconds;
+    final phase = detail.replaceAll(RegExp(r' \d+%$'), '');
+    if (phase == _last?.replaceAll(RegExp(r' \d+%$'), '') &&
+        now - _lastUpdate < 250)
+      return;
+    _last = detail;
+    _lastUpdate = now;
+    _channel
+        .invokeMethod<void>('imageTaskUpdate', {
+          'id': id,
+          'title': title,
+          'detail': detail,
+          'progress': int.tryParse(match?.group(1) ?? ''),
+        })
+        .catchError((Object _) {});
+  }
+
+  void finish(String outcome) {
+    if (!Platform.isAndroid) return;
+    _channel
+        .invokeMethod<void>('imageTaskFinish', {
+          'id': id,
+          'title': title,
+          'detail': outcome,
+        })
+        .catchError((Object _) {});
   }
 }

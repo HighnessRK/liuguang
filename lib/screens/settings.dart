@@ -750,6 +750,113 @@ Widget _toggle(
   ),
 );
 
+class EndpointChooserButton extends StatelessWidget {
+  const EndpointChooserButton({
+    super.key,
+    required this.store,
+    required this.role,
+    required this.onTap,
+  });
+  final AppStore store;
+  final EndpointRole role;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = store.endpoints[role]!
+        .where((row) => row.id == store.activeEndpoints[role])
+        .firstOrNull;
+    return GlassButton(
+      active?.label ?? '选择 API 连接',
+      icon: Icons.swap_horiz_rounded,
+      onTap: onTap,
+    );
+  }
+}
+
+Future<bool> chooseEndpoint(
+  BuildContext context,
+  AppStore store,
+  EndpointRole role,
+) async {
+  FocusManager.instance.primaryFocus?.unfocus();
+  final action = await glassSheet<Object>(
+    context,
+    StatefulBuilder(
+      builder: (context, update) {
+        final list = store.endpoints[role]!;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SectionLabel('API 连接配置'),
+            for (final entry in list)
+              ListTile(
+                title: Text(entry.label),
+                subtitle: Text(
+                  Uri.tryParse(entry.config.baseUrl)?.host ?? '',
+                  maxLines: 1,
+                ),
+                onTap: () => Navigator.pop(context, entry),
+                trailing: entry.id == store.activeEndpoints[role]
+                    ? Icon(Icons.check_rounded, color: accentInk(context))
+                    : IconButton(
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        tooltip: '删除${entry.label}',
+                        onPressed: () async {
+                          await store.removeEndpoint(role, entry);
+                          if (context.mounted) update(() {});
+                        },
+                      ),
+              ),
+            const SizedBox(height: 12),
+            GlassButton(
+              '添加连接',
+              icon: Icons.add_rounded,
+              onTap: () => Navigator.pop(context, true),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+  if (!context.mounted || action == null) return false;
+  if (action is SavedEndpoint) {
+    if (action.id == store.activeEndpoints[role]) return false;
+    await store.applyEndpoint(role, action);
+    return true;
+  }
+  final name = TextEditingController();
+  try {
+    final value = await glassSheet<String>(
+      context,
+      Builder(
+        builder: (context) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SectionLabel('新连接名称'),
+            GlassField(controller: name, hint: '例如：备用服务'),
+            const SizedBox(height: 16),
+            GlassButton(
+              '创建连接',
+              primary: true,
+              onTap: () {
+                final value = name.text.trim();
+                if (value.isNotEmpty) Navigator.pop(context, value);
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+    if (value == null) return false;
+    await store.applyEndpoint(role, null, newLabel: value);
+    return true;
+  } finally {
+    // Keep the field controller alive until the closing sheet leaves the tree.
+    Future<void>.delayed(const Duration(milliseconds: 250), name.dispose);
+  }
+}
+
 class ConnectionScreen extends StatefulWidget {
   final AppStore store;
   final StudioApi api;
@@ -759,7 +866,7 @@ class ConnectionScreen extends StatefulWidget {
 }
 
 class _ConnectionScreenState extends State<ConnectionScreen> {
-  late final image = widget.store.imageApi.snapshot(),
+  late EndpointConfig image = widget.store.imageApi.snapshot(),
       chat = widget.store.chatApi.snapshot();
   late final imageUrl = TextEditingController(text: image.baseUrl),
       imageKey = TextEditingController(text: image.key),
@@ -822,6 +929,47 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
     chat.baseUrl = chatUrl.text.trim();
     chat.key = chatKey.text.trim();
     chat.model = chatModel.text.trim();
+  }
+
+  Future<void> selectConnection(bool isImage) async {
+    final role = isImage ? EndpointRole.image : EndpointRole.chat;
+    await persistConnection();
+    if (!mounted) return;
+    final switched = await chooseEndpoint(context, widget.store, role);
+    if (!mounted || !switched) return;
+    for (final controller in [
+      imageUrl,
+      imageKey,
+      imageModel,
+      chatUrl,
+      chatKey,
+      chatModel,
+    ]) {
+      controller.removeListener(scheduleSave);
+    }
+    autosave?.cancel();
+    setState(() {
+      image = widget.store.imageApi.snapshot();
+      chat = widget.store.chatApi.snapshot();
+      imageUrl.text = image.baseUrl;
+      imageKey.text = image.key;
+      imageModel.text = image.model;
+      chatUrl.text = chat.baseUrl;
+      chatKey.text = chat.key;
+      chatModel.text = chat.model;
+      imageStatus = chatStatus = null;
+      imageVisible = chatVisible = false;
+    });
+    for (final controller in [
+      imageUrl,
+      imageKey,
+      imageModel,
+      chatUrl,
+      chatKey,
+      chatModel,
+    ]) {
+      controller.addListener(scheduleSave);
+    }
   }
 
   Future<void> discover(bool isImage) async {
@@ -955,6 +1103,12 @@ class _ConnectionScreenState extends State<ConnectionScreen> {
         if (tab == 2)
           VisionSettings(store: widget.store, api: widget.api, embedded: true)
         else ...[
+          const SizedBox(height: 14),
+          EndpointChooserButton(
+            store: widget.store,
+            role: isImage ? EndpointRole.image : EndpointRole.chat,
+            onTap: saving ? null : () => selectConnection(isImage),
+          ),
           const SectionLabel('API 基础地址'),
           GlassField(
             controller: isImage ? imageUrl : chatUrl,

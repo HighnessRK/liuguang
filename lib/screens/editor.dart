@@ -69,7 +69,8 @@ class _EditorScreenState extends State<EditorScreen>
   String taskTitle = '正在处理照片';
   double? taskProgress;
   bool manualLens = false;
-  bool analyzeLens = true;
+  bool analyzeLens = true, nightLens = false, expandControls = false;
+  final taskHistory = <String>[];
   double lensDepth = .5;
   int taskSeconds = 0;
   Timer? taskTicker;
@@ -125,6 +126,7 @@ class _EditorScreenState extends State<EditorScreen>
         );
         lensDepth = (v['lensDepth'] as num? ?? .5).toDouble().clamp(0, 1);
         analyzeLens = v['analyzeLens'] ?? true;
+        nightLens = v['nightLens'] == true;
         portraitStyle = (v['portraitStyle'] as int? ?? 0).clamp(0, 4);
         portraitAI = v['portraitAI'] ?? false;
         portraitStrength = (v['portraitStrength'] as num? ?? .55)
@@ -175,6 +177,7 @@ class _EditorScreenState extends State<EditorScreen>
         'lensStrength': lensStrength,
         'lensDepth': lensDepth,
         'analyzeLens': analyzeLens,
+        'nightLens': nightLens,
         'portraitStyle': portraitStyle,
         'portraitAI': portraitAI,
         'portraitStrength': portraitStrength,
@@ -625,13 +628,15 @@ class _EditorScreenState extends State<EditorScreen>
     );
 
     final toneStyle = lensStyle, toneStrength = lensStrength;
+    final night = lens && nightLens;
+    taskHistory.clear();
     taskTitle = '正在处理照片';
     taskTitle = redraw
         ? '高清重绘'
         : portrait
         ? 'AI 人像美化'
         : lens
-        ? '传奇二瞬'
+        ? (night ? '传奇二瞬 · 夜景美化' : '传奇二瞬')
         : '局部修图';
     beginTask(lens ? '正在准备增强副本' : '正在准备选区');
     token = CancelToken();
@@ -655,7 +660,13 @@ class _EditorScreenState extends State<EditorScreen>
       String scene = '';
       if (lens && analyzeLens) {
         if (mounted) setState(() => activity = '正在识别主体与空间层次');
-        scene = await widget.api.describeImage(source, cancelToken: token);
+        scene = await widget.api.describeImage(
+          source,
+          cancelToken: token,
+          goal: night
+              ? 'brief:分析夜景中的灯光与反光、高光溢出、暗部层次、混合色温、噪点和需要保留的构图。'
+              : 'depth',
+        );
       }
       if (!mounted || token?.isCancelled != false) return;
       final instruction = redraw
@@ -663,8 +674,66 @@ class _EditorScreenState extends State<EditorScreen>
           : portrait
           ? '人像美化：${portraitNames[portraitStyle]}，强度 ${(portraitStrength * 100).round()}%。保持原图人物身份、年龄、肤色特征、五官比例、发丝、动作、服装、背景与构图。仅作自然皮肤质感、瑕疵淡化和光影优化，保留毛孔与真实肌理，避免塑料皮肤，不新增人物或改变身形。${["温和柔肤与淡化细小瑕疵", "均衡人脸曝光，通透提亮而不过曝", "温暖肤色与柔和人像补光", "自然改善气色，克制的红润肤色", "细腻黑白人像，保留丰富灰阶与立体光影"][portraitStyle]}。'
           : lens
-          ? '$lensPrompt\n画面分析：$scene\n景深虚化强度 ${(lensDepth * 100).round()}%，0 为保留清晰背景，100 为强烈虚化；根据实际主体与前中远景安排焦外过渡。\n影调方向：${lensToneNames[toneStyle]}，影调强度 ${(toneStrength * 100).round()}%，明暗层次鲜明、色彩分离自然，避免平淡灰雾。'
+          ? '${night ? nightLensPrompt : lensPrompt}\n画面分析：$scene\n景深虚化强度 ${(lensDepth * 100).round()}%，0 为保留清晰背景，100 为强烈虚化；根据实际主体与前中远景安排焦外过渡。${night ? '' : '\n影调方向：${lensToneNames[toneStyle]}，影调强度 ${(toneStrength * 100).round()}%，明暗层次鲜明、色彩分离自然，避免平淡灰雾。'}'
           : '${editPrompt.text}\n\n仅修改蒙版透明区域。保持其余区域的主体、人物身份、构图与光照，不添加额外元素。';
+      Future<void> applyReply(ImageReply response) async {
+        if (!mounted || token?.isCancelled != false) return;
+        Uint8List result = response.images.first;
+        int? modelWidth, modelHeight;
+        if (lens && !night) {
+          if (mounted) setState(() => activity = '正在精修影调与保存画布');
+          final finished = await compute(finishLensImage, {
+            'bytes': result,
+            'style': toneStyle,
+            'strength': toneStrength,
+          });
+          result = finished['bytes'];
+          modelWidth = finished['modelWidth'];
+          modelHeight = finished['modelHeight'];
+        }
+        if (mask != null) {
+          result = await compute(compositeMasked, {
+            'original': normalized['bytes'],
+            'generated': result,
+            'mask': mask,
+          });
+        }
+        if (token?.isCancelled == true) throw token!.cancelError!;
+        if (mounted) setState(() => activity = '正在保存结果');
+        final art = await saveArtwork(
+          widget.store,
+          result,
+          prompt: instruction,
+          model: model,
+          kind: redraw
+              ? '高清重绘'
+              : portrait
+              ? 'AI 人像美化'
+              : lens
+              ? (night ? '传奇二瞬 · 夜景美化' : '传奇二瞬')
+              : '局部修图',
+          modelWidth: modelWidth,
+          modelHeight: modelHeight,
+          parameters: {
+            ...requestOptions.toJson(),
+            if (lens) 'depth': lensDepth,
+            if (lens) 'tone': toneStrength,
+            if (night) 'mode': 'night',
+          },
+        );
+        remember();
+        await load(art.path, reset: false);
+        if (mounted) {
+          setState(() {
+            a = Adjustments();
+            strokes = [];
+          });
+          savedState = imageState;
+          toast(context, '已完成并保存到作品，可撤销返回原图');
+        }
+      }
+
+      var didApply = false;
       final response = await widget.api.generate(
         prompt: instruction,
         options: GenerationOptions(
@@ -683,69 +752,23 @@ class _EditorScreenState extends State<EditorScreen>
             : portrait
             ? 'AI 人像美化'
             : lens
-            ? '传奇二瞬'
+            ? (night ? '传奇二瞬 · 夜景美化' : '传奇二瞬')
             : '局部修图',
         onStage: (stage) {
           if (mounted && activity != stage)
             setState(() {
               activity = stage;
-              taskProgress = stageProgress(stage) ?? taskProgress;
+              taskProgress = stageProgress(stage);
+              taskHistory.insert(0, stage);
+              if (taskHistory.length > 8) taskHistory.removeLast();
             });
         },
-      );
-      if (!mounted || token?.isCancelled != false) return;
-      Uint8List result = response.images.first;
-      int? modelWidth, modelHeight;
-      if (lens) {
-        if (mounted) setState(() => activity = '正在精修影调与保存画布');
-        final finished = await compute(finishLensImage, {
-          'bytes': result,
-          'style': toneStyle,
-          'strength': toneStrength,
-        });
-        result = finished['bytes'];
-        modelWidth = finished['modelWidth'];
-        modelHeight = finished['modelHeight'];
-      }
-      if (mask != null) {
-        result = await compute(compositeMasked, {
-          'original': normalized['bytes'],
-          'generated': result,
-          'mask': mask,
-        });
-      }
-      if (token?.isCancelled == true) throw token!.cancelError!;
-      if (mounted) setState(() => activity = '正在保存结果');
-      final art = await saveArtwork(
-        widget.store,
-        result,
-        prompt: instruction,
-        model: model,
-        kind: redraw
-            ? '高清重绘'
-            : portrait
-            ? 'AI 人像美化'
-            : lens
-            ? '传奇二瞬'
-            : '局部修图',
-        modelWidth: modelWidth,
-        modelHeight: modelHeight,
-        parameters: {
-          ...requestOptions.toJson(),
-          if (lens) 'depth': lensDepth,
-          if (lens) 'tone': toneStrength,
+        onResult: (result) async {
+          await applyReply(result);
+          didApply = true;
         },
       );
-      remember();
-      await load(art.path, reset: false);
-      if (mounted) {
-        setState(() {
-          a = Adjustments();
-          strokes = [];
-        });
-        savedState = imageState;
-        toast(context, '已完成并保存到作品，可撤销返回原图');
-      }
+      if (!didApply) await applyReply(response);
     } catch (e) {
       if (mounted && !dismissed) {
         toast(context, describeError(e));
@@ -1031,6 +1054,7 @@ class _EditorScreenState extends State<EditorScreen>
                 title: taskTitle,
                 stage: activity,
                 progress: taskProgress,
+                history: taskHistory,
                 seconds: taskSeconds,
                 onCancel: token == null || token!.isCancelled
                     ? null
@@ -1051,10 +1075,14 @@ class _EditorScreenState extends State<EditorScreen>
                 padding: const EdgeInsets.symmetric(horizontal: 24),
                 child: header,
               ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: photoPreview((bounds.maxHeight * .37).clamp(120.0, 340.0)),
-            ),
+            if (!expandControls || tool == 2 || tool == 3)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 18),
+                child: photoPreview(
+                  (bounds.maxHeight * (tool == 2 || tool == 3 ? .36 : .29))
+                      .clamp(100.0, 290.0),
+                ),
+              ),
             const SizedBox(height: 12),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -1082,6 +1110,17 @@ class _EditorScreenState extends State<EditorScreen>
                     onTap: busy || redo.isEmpty ? null : () => restore(true),
                   ),
                   const Spacer(),
+                  if (tool != 2 && tool != 3) ...[
+                    GlassIcon(
+                      expandControls
+                          ? Icons.keyboard_arrow_down_rounded
+                          : Icons.keyboard_arrow_up_rounded,
+                      tooltip: expandControls ? '显示照片预览' : '展开操作区',
+                      onTap: () =>
+                          setState(() => expandControls = !expandControls),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   GlassButton(
                     '导出',
                     primary: true,
@@ -1110,7 +1149,7 @@ class _EditorScreenState extends State<EditorScreen>
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            for (final i in [4, 5, 0, 1, 2, 3])
+                            for (final i in [4, 5, 0, 1, 2, 3, 6])
                               Padding(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 2,
@@ -1140,6 +1179,7 @@ class _EditorScreenState extends State<EditorScreen>
                                               Icons.brush_outlined,
                                               Icons.auto_awesome_rounded,
                                               Icons.face_retouching_natural,
+                                              Icons.hd_outlined,
                                             ][i],
                                             size: 21,
                                             color: tool == i
@@ -1158,6 +1198,7 @@ class _EditorScreenState extends State<EditorScreen>
                                               '局部修图',
                                               '传奇二瞬',
                                               '人像美化',
+                                              '高清重绘',
                                             ][i],
                                             maxLines: 1,
                                             style: TextStyle(
@@ -1185,13 +1226,6 @@ class _EditorScreenState extends State<EditorScreen>
               ),
             ),
             const SizedBox(height: 8),
-            GlassButton(
-              '高清重绘',
-              small: true,
-              icon: Icons.hd_outlined,
-              onTap: busy ? null : () => cloudEdit(redraw: true),
-            ),
-            const SizedBox(height: 8),
             Expanded(
               child: ClipRect(
                 child: ListView(
@@ -1209,6 +1243,22 @@ class _EditorScreenState extends State<EditorScreen>
                       2 => cropControls(),
                       3 => maskControls(),
                       5 => portraitControls(),
+                      6 => Glass(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const SectionLabel('高清重绘'),
+                            cloudSpecifications(),
+                            const SizedBox(height: 14),
+                            GlassButton(
+                              '开始高清重绘',
+                              primary: true,
+                              icon: Icons.hd_outlined,
+                              onTap: () => cloudEdit(redraw: true),
+                            ),
+                          ],
+                        ),
+                      ),
                       _ => lensControls(),
                     },
                     const SizedBox(height: 16),
@@ -1804,31 +1854,42 @@ class _EditorScreenState extends State<EditorScreen>
         ),
         const SizedBox(height: 16),
         GlassSegments(
-          labels: const ['AI 增强', '手动虚化'],
-          selected: manualLens ? 1 : 0,
-          onChanged: busy ? (_) {} : (i) => setState(() => manualLens = i == 1),
+          labels: const ['AI 增强', '夜景美化', '手动虚化'],
+          selected: manualLens
+              ? 2
+              : nightLens
+              ? 1
+              : 0,
+          onChanged: busy
+              ? (_) {}
+              : (i) => setState(() {
+                  manualLens = i == 2;
+                  nightLens = i == 1;
+                }),
         ),
         const SizedBox(height: 20),
         if (!manualLens) ...[
           Text(
-            '电影级明暗层次 · 自然景深',
+            nightLens ? '压住灯光溢出，保留夜色和暗部细节' : '电影级明暗层次 · 自然景深',
             style: TextStyle(fontSize: 14, color: muted(context)),
           ),
           const SizedBox(height: 18),
-          GlassSegments(
-            labels: lensToneNames,
-            selected: lensStyle,
-            onChanged: (i) => setState(() => lensStyle = i),
-          ),
-          const SizedBox(height: 22),
-          GlassSlider(
-            label: '影调强度',
-            value: lensStrength,
-            min: 0,
-            max: 1,
-            onChanged: (v) => setState(() => lensStrength = v),
-          ),
-          const SizedBox(height: 22),
+          if (!nightLens) ...[
+            GlassSegments(
+              labels: lensToneNames,
+              selected: lensStyle,
+              onChanged: (i) => setState(() => lensStyle = i),
+            ),
+            const SizedBox(height: 22),
+            GlassSlider(
+              label: '影调强度',
+              value: lensStrength,
+              min: 0,
+              max: 1,
+              onChanged: (v) => setState(() => lensStrength = v),
+            ),
+            const SizedBox(height: 22),
+          ],
           GlassSlider(
             label: '景深虚化程度',
             value: lensDepth,
@@ -1838,7 +1899,7 @@ class _EditorScreenState extends State<EditorScreen>
           ),
           Row(
             children: [
-              const Expanded(child: Text('识图定制景深')),
+              Expanded(child: Text(nightLens ? '分析夜景光源与噪点' : '识图定制景深')),
               GlassToggle(
                 value: analyzeLens,
                 onChanged: (v) => setState(() => analyzeLens = v),
@@ -1847,7 +1908,7 @@ class _EditorScreenState extends State<EditorScreen>
           ),
           const SizedBox(height: 16),
           GlassButton(
-            '开始增强',
+            nightLens ? '开始夜景美化' : '开始增强',
             primary: true,
             icon: Icons.auto_awesome_rounded,
             onTap: busy ? null : () => cloudEdit(lens: true),
@@ -2173,3 +2234,6 @@ Adjustments _preset(String name) {
   }
   return a;
 }
+
+const nightLensPrompt =
+    '''自然摄影式夜景美化。先识别主光源、反射和阴影。保留原场景、人物身份、文字、机位和构图，保持夜晚真实亮度。压低霓虹、路灯和车灯的溢出，复原光源轮廓，克制提升关键暗部并保留黑位；区分冷暖光源，避免全局偏色。按区域去除色噪，保留皮肤、建筑和路面纹理。保留黑夜和原有灯光，不增加虚构光源、星星、光晕或白边，不把夜景提亮成白天。''';

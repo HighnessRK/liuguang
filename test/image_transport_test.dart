@@ -165,7 +165,7 @@ void main() {
     );
     expect(reply.images.single, png);
     expect(store.usage.single.inputTokens, 8);
-    expect(stages, contains('模型正在处理，请稍候'));
+    expect(stages, contains(startsWith('模型正在生成')));
     expect(matchesRequestedAspect(1024, 768, 768, 1024), isFalse);
   });
   test(
@@ -184,7 +184,7 @@ void main() {
           options: GenerationOptions(),
           cancelToken: token,
           onStage: (s) {
-            if (s.startsWith('模型正在')) token.cancel();
+            if (s.startsWith('任务已受理')) token.cancel();
           },
         ),
         throwsA(isA<StudioException>()),

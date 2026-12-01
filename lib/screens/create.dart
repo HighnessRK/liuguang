@@ -61,6 +61,7 @@ class _CreateScreenState extends State<CreateScreen> {
   Timer? timer;
   int seconds = 0;
   String taskStage = '正在准备请求';
+  final taskHistory = <String>[];
   String? error;
   String polishText = '';
   List<Artwork> results = [];
@@ -422,6 +423,9 @@ class _CreateScreenState extends State<CreateScreen> {
       busy = true;
       error = null;
       taskStage = '正在准备请求';
+      taskHistory
+        ..clear()
+        ..add(taskStage);
       seconds = 0;
       results = [];
     });
@@ -457,6 +461,40 @@ class _CreateScreenState extends State<CreateScreen> {
         requestPrompt =
             '$requestPrompt\n\n动态图像建议（以用户要求为优先）：$description\n请基于原图设计自然连贯的动态变化，保留主体身份、构图与背景；请直接输出原生 GIF 动画，保持上传图片的原尺寸与画面比例，首尾尽可能连续。';
       }
+      final saved = <Artwork>[];
+      Future<void> saveReply(ImageReply reply) async {
+        if (mounted) setState(() => taskStage = '正在保存到作品');
+        for (final bytes in reply.images) {
+          if (settings.format == 'gif' && imageExtension(bytes) != 'gif') {
+            throw StudioException('模型未返回原生 GIF，已停止，未用静态图冒充动图');
+          }
+          saved.add(
+            await saveArtwork(
+              widget.store,
+              bytes,
+              prompt: settings.format == 'gif'
+                  ? requestPrompt.trim()
+                  : original,
+              model: model,
+              kind: settings.format == 'gif'
+                  ? 'GIF'
+                  : mode == 1
+                  ? '图生图'
+                  : '文生图',
+              format: settings.format == 'gif' ? null : settings.format,
+              quality: settings.compression,
+              parameters: {
+                ...settings.toJson(),
+                'references': references.length,
+                if (selectedMaterial != null) 'material': selectedMaterial,
+                'professional': professional,
+              },
+            ),
+          );
+        }
+      }
+
+      var didSave = false;
       final reply = await widget.api.generate(
         prompt: withMaterial(requestPrompt, selectedMaterial),
         options: settings,
@@ -464,36 +502,26 @@ class _CreateScreenState extends State<CreateScreen> {
         cancelToken: token,
         operation: mode == 1 || references.isNotEmpty ? '图生图' : '文生图',
         onStage: (stage) {
-          if (mounted && taskStage != stage) setState(() => taskStage = stage);
+          if (mounted && taskStage != stage)
+            setState(() {
+              taskStage = stage;
+              final phase = stage.replaceAll(RegExp(r' \d+%$'), '');
+              if (taskHistory.isNotEmpty &&
+                  taskHistory.first.replaceAll(RegExp(r' \d+%$'), '') ==
+                      phase) {
+                taskHistory[0] = stage;
+              } else {
+                taskHistory.insert(0, stage);
+              }
+              if (taskHistory.length > 8) taskHistory.removeLast();
+            });
+        },
+        onResult: (result) async {
+          await saveReply(result);
+          didSave = true;
         },
       );
-      final saved = <Artwork>[];
-      for (final bytes in reply.images) {
-        if (settings.format == 'gif' && imageExtension(bytes) != 'gif') {
-          throw StudioException('模型未返回原生 GIF，已停止，未用静态图冒充动图');
-        }
-        saved.add(
-          await saveArtwork(
-            widget.store,
-            bytes,
-            prompt: settings.format == 'gif' ? requestPrompt.trim() : original,
-            model: model,
-            kind: settings.format == 'gif'
-                ? 'GIF'
-                : mode == 1
-                ? '图生图'
-                : '文生图',
-            format: settings.format == 'gif' ? null : settings.format,
-            quality: settings.compression,
-            parameters: {
-              ...settings.toJson(),
-              'references': references.length,
-              if (selectedMaterial != null) 'material': selectedMaterial,
-              'professional': professional,
-            },
-          ),
-        );
-      }
+      if (!didSave) await saveReply(reply);
       if (mounted) {
         setState(() => results = saved);
         final mismatch = saved.where(
@@ -545,6 +573,7 @@ class _CreateScreenState extends State<CreateScreen> {
                 ? '图生图ing'
                 : '文生图ing',
             stage: taskStage,
+            history: taskHistory,
             progress: stageProgress(taskStage),
             seconds: seconds,
             onCancel: token?.isCancelled == true
@@ -899,6 +928,7 @@ class _CreateScreenState extends State<CreateScreen> {
                 ? '图生图ing'
                 : '文生图ing',
             stage: taskStage,
+            history: taskHistory,
             progress: stageProgress(taskStage),
             seconds: seconds,
             onCancel: token?.isCancelled == true
@@ -1037,7 +1067,14 @@ String _quality(String value) => switch (value) {
 
 class GenerationSettings extends StatefulWidget {
   final GenerationOptions initial;
-  const GenerationSettings({super.key, required this.initial});
+  final ValueChanged<GenerationOptions>? onChanged;
+  final int maxCount;
+  const GenerationSettings({
+    super.key,
+    required this.initial,
+    this.onChanged,
+    this.maxCount = 10,
+  });
   @override
   State<GenerationSettings> createState() => _GenerationSettingsState();
 }
@@ -1098,9 +1135,14 @@ class _GenerationSettingsState extends State<GenerationSettings> {
     widget.initial.format = updated.format;
     widget.initial.moderation = updated.moderation;
     widget.initial.advanced = Map.of(updated.advanced);
-    final store = StudioScope.of(context);
-    store.defaults = updated;
-    store.saveSettings();
+    final onChanged = widget.onChanged;
+    if (onChanged != null) {
+      onChanged(updated);
+    } else {
+      final store = StudioScope.of(context);
+      store.defaults = updated;
+      store.saveSettings();
+    }
   }
 
   @override
@@ -1224,28 +1266,37 @@ class _GenerationSettingsState extends State<GenerationSettings> {
           onChanged: (v) => setState(() => o.compression = (v * 100).round()),
         ),
       ],
-      const SectionLabel('数量'),
-      Row(
-        children: [
-          GlassIcon(
-            Icons.remove_rounded,
-            tooltip: '减少数量',
-            onTap: () => setState(() => o.count = (o.count - 1).clamp(1, 10)),
-          ),
-          Expanded(
-            child: Text(
-              '${o.count} 张',
-              textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+      if (widget.maxCount > 1) ...[
+        const SectionLabel('数量'),
+        Row(
+          children: [
+            GlassIcon(
+              Icons.remove_rounded,
+              tooltip: '减少数量',
+              onTap: () => setState(
+                () => o.count = (o.count - 1).clamp(1, widget.maxCount),
+              ),
             ),
-          ),
-          GlassIcon(
-            Icons.add_rounded,
-            tooltip: '增加数量',
-            onTap: () => setState(() => o.count = (o.count + 1).clamp(1, 10)),
-          ),
-        ],
-      ),
+            Expanded(
+              child: Text(
+                '${o.count} 张',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            GlassIcon(
+              Icons.add_rounded,
+              tooltip: '增加数量',
+              onTap: () => setState(
+                () => o.count = (o.count + 1).clamp(1, widget.maxCount),
+              ),
+            ),
+          ],
+        ),
+      ],
       const SectionLabel('审核偏好'),
       GlassSegments(
         labels: const ['严格', '自动', '宽松'],

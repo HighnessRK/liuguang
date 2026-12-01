@@ -452,9 +452,9 @@ class _PressMotionState extends State<_PressMotion> {
       onPointerUp: (_) => setState(() => down = false),
       onPointerCancel: (_) => setState(() => down = false),
       child: AnimatedScale(
-        scale: down ? .97 : 1,
-        duration: const Duration(milliseconds: 120),
-        curve: studioEaseOut,
+        scale: down ? .955 : 1,
+        duration: Duration(milliseconds: down ? 85 : 210),
+        curve: down ? Curves.easeOutCubic : const Cubic(.22, 1.25, .36, 1),
         child: widget.child,
       ),
     );
@@ -572,9 +572,11 @@ class GlassSegments extends StatelessWidget {
                                       horizontal: 3,
                                       vertical: 6,
                                     ),
-                                    child: Text(
-                                      label,
-                                      textAlign: TextAlign.center,
+                                    child: AnimatedDefaultTextStyle(
+                                      duration: reduce
+                                          ? Duration.zero
+                                          : const Duration(milliseconds: 160),
+                                      curve: studioEaseOut,
                                       style: TextStyle(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w600,
@@ -584,6 +586,10 @@ class GlassSegments extends StatelessWidget {
                                             : selected == index
                                             ? accentInk(context)
                                             : muted(context),
+                                      ),
+                                      child: Text(
+                                        label,
+                                        textAlign: TextAlign.center,
                                       ),
                                     ),
                                   ),
@@ -769,6 +775,7 @@ class TaskStatusCard extends StatefulWidget {
   final String title, stage;
   final int seconds;
   final double? progress;
+  final List<String> history;
   final VoidCallback? onCancel;
   const TaskStatusCard({
     super.key,
@@ -777,6 +784,7 @@ class TaskStatusCard extends StatefulWidget {
     required this.seconds,
     this.onCancel,
     this.progress,
+    this.history = const [],
   });
   @override
   State<TaskStatusCard> createState() => _TaskStatusCardState();
@@ -875,6 +883,27 @@ class _TaskStatusCardState extends State<TaskStatusCard>
               minHeight: 4,
               borderRadius: BorderRadius.circular(8),
             ),
+          if (widget.history.length > 1) ...[
+            const SizedBox(height: 12),
+            Text(
+              '处理记录',
+              style: TextStyle(
+                color: ink(context),
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            for (final event in widget.history.skip(1).take(3))
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  event,
+                  style: TextStyle(color: muted(context), fontSize: 12),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
           const SizedBox(height: 12),
           Row(
             children: [

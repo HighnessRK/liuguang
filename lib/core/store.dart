@@ -38,6 +38,70 @@ class AppStore extends ChangeNotifier {
     return config;
   }
 
+  final endpoints = {
+    for (final role in EndpointRole.values) role: <SavedEndpoint>[],
+  };
+  final activeEndpoints = <EndpointRole, String>{};
+
+  EndpointConfig endpoint(EndpointRole role) => switch (role) {
+    EndpointRole.image => imageApi,
+    EndpointRole.chat => chatApi,
+    EndpointRole.vision => visionApi,
+  };
+
+  Future<void> applyEndpoint(
+    EndpointRole role,
+    SavedEndpoint? saved, {
+    String? newLabel,
+  }) async {
+    final list = endpoints[role]!;
+    final currentId = activeEndpoints[role];
+    final current = endpoint(role).snapshot();
+    final currentIndex = list.indexWhere((entry) => entry.id == currentId);
+    if (currentIndex >= 0) {
+      list[currentIndex] = SavedEndpoint(
+        currentId!,
+        list[currentIndex].label,
+        current,
+      );
+    } else if (current.baseUrl.isNotEmpty || current.key.isNotEmpty) {
+      list.add(
+        SavedEndpoint(
+          DateTime.now().microsecondsSinceEpoch.toString(),
+          '当前配置',
+          current,
+        ),
+      );
+    }
+    final target = saved == null
+        ? SavedEndpoint(
+            DateTime.now().microsecondsSinceEpoch.toString(),
+            newLabel!,
+            EndpointConfig(),
+          )
+        : list.firstWhere((entry) => entry.id == saved.id);
+    if (saved == null) list.add(target);
+    activeEndpoints[role] = target.id;
+    switch (role) {
+      case EndpointRole.image:
+        imageApi = target.config.snapshot();
+      case EndpointRole.chat:
+        chatApi = target.config.snapshot();
+      case EndpointRole.vision:
+        visionApi = target.config.snapshot();
+    }
+    await saveSettings(keys: true);
+  }
+
+  Future<void> removeEndpoint(EndpointRole role, SavedEndpoint entry) async {
+    if (entry.id == activeEndpoints[role]) return;
+    endpoints[role]!.removeWhere((saved) => entry.id == saved.id);
+    _settingsQueue = _settingsQueue
+        .catchError((Object _) {})
+        .then((_) => secure.delete(key: 'endpoint_${role.name}_${entry.id}'));
+    await saveSettings(keys: true);
+  }
+
   GenerationOptions defaults = GenerationOptions(
     width: 4096,
     height: 4096,
@@ -58,6 +122,7 @@ class AppStore extends ChangeNotifier {
   String? storageWarning;
   Future<void> Function(bool kill)? memoryCheckpoint;
   Future<void> _saveQueue = Future.value();
+  Future<void> _settingsQueue = Future.value();
   AppStore({
     FlutterSecureStorage? secure,
     Future<bool> Function(String)? readGifAvailability,
@@ -143,6 +208,27 @@ class AppStore extends ChangeNotifier {
       imageApi.key = await secure.read(key: 'image_api_key') ?? '';
       chatApi.key = await secure.read(key: 'chat_api_key') ?? '';
       visionApi.key = await secure.read(key: 'vision_api_key') ?? '';
+      for (final role in EndpointRole.values) {
+        final raw = jsonDecode(
+          prefs.getString('endpoints_${role.name}') ?? '{}',
+        );
+        if (raw is! Map) continue;
+        final selected = raw['active'];
+        if (selected is String) activeEndpoints[role] = selected;
+        for (final row
+            in (raw['items'] as List? ?? const []).whereType<Map>()) {
+          final id = row['id'];
+          if (id is! String || row['config'] is! Map) continue;
+          final config = EndpointConfig.fromJson(
+            Map<String, dynamic>.from(row['config'] as Map),
+          );
+          config.key =
+              await secure.read(key: 'endpoint_${role.name}_$id') ?? '';
+          endpoints[role]!.add(
+            SavedEndpoint(id, row['label']?.toString() ?? '连接配置', config),
+          );
+        }
+      }
     } catch (_) {
       storageWarning = '无法读取加密 Key，请在连接设置中重新填写。';
     }
@@ -184,13 +270,61 @@ class AppStore extends ChangeNotifier {
     }
   }
 
-  Future<void> saveSettings({bool keys = false}) async {
+  Future<void> saveSettings({bool keys = false}) {
     if (keys) {
-      await secure.write(key: 'image_api_key', value: imageApi.key);
-      await secure.write(key: 'chat_api_key', value: chatApi.key);
-      await secure.write(key: 'vision_api_key', value: visionApi.key);
+      for (final role in EndpointRole.values) {
+        final list = endpoints[role]!;
+        final index = list.indexWhere(
+          (entry) => entry.id == activeEndpoints[role],
+        );
+        if (index >= 0) {
+          final entry = list[index];
+          list[index] = SavedEndpoint(
+            entry.id,
+            entry.label,
+            endpoint(role).snapshot(),
+          );
+        }
+      }
+      final profiles = {
+        for (final role in EndpointRole.values)
+          role: List<SavedEndpoint>.of(endpoints[role]!),
+      };
+      final active = Map<EndpointRole, String>.of(activeEndpoints);
+      final current = {
+        for (final role in EndpointRole.values) role: endpoint(role).key,
+      };
+      _settingsQueue = _settingsQueue.catchError((Object _) {}).then((_) async {
+        for (final role in EndpointRole.values) {
+          await secure.write(
+            key: '${role.name}_api_key',
+            value: current[role]!,
+          );
+          final list = profiles[role]!;
+          for (final entry in list) {
+            await secure.write(
+              key: 'endpoint_${role.name}_${entry.id}',
+              value: entry.config.key,
+            );
+          }
+          await prefs.setString(
+            'endpoints_${role.name}',
+            jsonEncode({
+              'active': active[role],
+              'items': [
+                for (final entry in list)
+                  {
+                    'id': entry.id,
+                    'label': entry.label,
+                    'config': entry.config.toJson(),
+                  },
+              ],
+            }),
+          );
+        }
+      });
     }
-    await prefs.setString(
+    final settings = prefs.setString(
       'settings',
       jsonEncode({
         'image': imageApi.toJson(),
@@ -213,6 +347,10 @@ class AppStore extends ChangeNotifier {
       }),
     );
     notifyListeners();
+    return Future.wait<void>([
+      settings.then<void>((_) {}),
+      if (keys) _settingsQueue,
+    ]);
   }
 
   Future<void> saveCatalog() {

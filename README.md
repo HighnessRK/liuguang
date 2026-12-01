@@ -1,10 +1,10 @@
 # 琉光 · LIUGUANG
 
-V1.1.4 · Flutter 安卓 AI 影像工作室。Android 10+，ARM64。
+V1.1.5 · Flutter 安卓 AI 影像工作室。Android 10+，ARM64。
 
 [GitHub](https://github.com/HighnessRK/liuguang) · [Gitee](https://gitee.com/highnesssrk/liuguang)
 
-从仓库 Releases 下载 `liuguang-v1.1.4-arm64.apk`，校验文件 `SHA256.txt` 随版本提供。
+从仓库 Releases 下载 `liuguang-v1.1.5-arm64.apk`，校验文件 `SHA256.txt` 随版本提供。
 
 ## 接入模型
 
@@ -72,11 +72,12 @@ python tools/setup_signing.py
 dart analyze lib test integration_test
 flutter test --no-pub
 ./tools/test-device.ps1 -Device <设备ID>
+./tools/test-device.ps1 -Device <设备ID> -TestPath integration_test/v115_device_test.dart
 ```
 
 构建脚本读取当前 Windows 系统代理用于本次 Gradle 命令，不更改系统代理。跨盘 Pub 缓存采用关闭 Kotlin 增量缓存的配置。当前 Flutter 在中文路径下的 LSP 检查有长度计算问题，使用 `dart analyze`；aapt 读取中文路径 APK 的元数据可能失败，APK 可经 adb 直接安装。
 
-`tools/install.ps1` 和真机测试脚本可在已授权的 USB 调试设备上识别「琉光」安装提示，点击「继续安装」。真机测试请从无中文的驱动器映射路径运行。
+`tools/install.ps1` 和真机测试脚本可在已授权的 USB 调试设备上识别「琉光」安装提示，点击「继续安装」。真机测试请从无中文的驱动器映射路径运行。脚本使用 `--no-uninstall` 保留安装和用户数据。直接执行设备测试时也须保留此参数。
 
 `.signing/liuguang-release.jks` 和 `android/key.properties` 是已被 Git 忽略的私有签名材料。请私下备份，后续更新必须使用同一签名。签名脚本不会覆盖已有材料。
 

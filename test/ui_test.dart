@@ -942,12 +942,12 @@ void main() {
       final glass = find
           .descendant(of: nav, matching: find.byType(Glass))
           .first;
-      expect(tester.getSize(glass).width, closeTo(288.6, .1));
+      expect(tester.getSize(glass).width, closeTo(335.4, .1));
       expect(tester.getSize(glass).height, 60);
       final center = tester.getCenter(nav);
       await tester.dragFrom(
-        Offset(center.dx - 100, center.dy),
-        const Offset(215, 0),
+        Offset(center.dx - 125, center.dy),
+        const Offset(190, 0),
       );
       await tester.pumpAndSettle();
       expect(find.text('模型连接'), findsOneWidget);

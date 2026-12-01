@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../core/store.dart';
+import '../core/models.dart';
 import '../core/api.dart';
 import '../ui/glass.dart';
 import 'settings.dart';
@@ -76,6 +77,30 @@ class _VisionSettingsState extends State<VisionSettings> {
           style: TextStyle(fontSize: 12, color: muted(context)),
         ),
       if (!widget.store.visionUsesChatKey) ...[
+        const SizedBox(height: 12),
+        EndpointChooserButton(
+          store: widget.store,
+          role: EndpointRole.vision,
+          onTap: detecting
+              ? null
+              : () async {
+                  autosave?.cancel();
+                  await persist();
+                  if (!context.mounted) return;
+                  final changed = await chooseEndpoint(
+                    context,
+                    widget.store,
+                    EndpointRole.vision,
+                  );
+                  if (!mounted || !changed) return;
+                  final current = widget.store.visionApi;
+                  setState(() {
+                    address.text = current.baseUrl;
+                    keyField.text = current.key;
+                    model.text = current.model;
+                  });
+                },
+        ),
         const SectionLabel('API 基础地址'),
         GlassField(
           controller: address,

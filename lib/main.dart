@@ -21,6 +21,7 @@ import 'core/updates.dart';
 import 'screens/updates.dart';
 import 'screens/create.dart';
 import 'screens/editor.dart';
+import 'screens/gen.dart';
 import 'screens/library.dart';
 import 'screens/settings.dart';
 import 'ui/glass.dart';
@@ -282,7 +283,7 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     if (widget.store.prefs.getBool('restore_checkpoint') == true) {
       widget.store.prefs.remove('restore_checkpoint');
-      index = (widget.store.prefs.getInt('last_page') ?? 0).clamp(0, 3);
+      index = (widget.store.prefs.getInt('last_page') ?? 0).clamp(0, 4);
       try {
         final checkpoint = jsonDecode(
           widget.store.prefs.getString('editor_checkpoint') ?? '{}',
@@ -392,6 +393,15 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
                                 }),
                               ),
                               SettingsScreen(store: widget.store, api: api),
+                              GenScreen(
+                                store: widget.store,
+                                api: api,
+                                onSettings: () => setState(() => index = 3),
+                                onArtwork: (art) {
+                                  setState(() => index = 2);
+                                  openArtwork(context, widget.store, art, edit);
+                                },
+                              ),
                             ]
                             .asMap()
                             .entries
@@ -414,6 +424,7 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
                   bottom: MediaQuery.paddingOf(context).bottom + 14,
                   child: LiquidNavigation(
                     selected: index,
+                    showGen: true,
                     onChanged: (i) {
                       if (index == i) return;
                       unawaited(
@@ -423,6 +434,7 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
                             'editor_tab_open',
                             'library_tab_open',
                             'settings_tab_open',
+                            'gen_tab_open',
                           ][i],
                         ),
                       );

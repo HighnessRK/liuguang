@@ -46,6 +46,14 @@ class EndpointConfig {
   EndpointConfig snapshot() => EndpointConfig.fromJson(toJson())..key = key;
 }
 
+enum EndpointRole { image, chat, vision }
+
+class SavedEndpoint {
+  const SavedEndpoint(this.id, this.label, this.config);
+  final String id, label;
+  final EndpointConfig config;
+}
+
 GenerationOptions photoOutputOptions(int width, int height) {
   final scale = 1024 / (width > height ? width : height);
   return GenerationOptions(

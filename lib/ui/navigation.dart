@@ -10,11 +10,13 @@ import 'glass.dart';
 /// No platform-view textures, screenshots, PNG encoding or polling timers.
 class LiquidNavigation extends StatefulWidget {
   final int selected;
+  final bool showGen;
   final ValueChanged<int> onChanged;
   const LiquidNavigation({
     super.key,
     required this.selected,
     required this.onChanged,
+    this.showGen = false,
   });
   @override
   State<LiquidNavigation> createState() => _LiquidNavigationState();
@@ -26,6 +28,7 @@ class _LiquidNavigationState extends State<LiquidNavigation>
     vsync: this,
     value: widget.selected.toDouble(),
   );
+  int get tabCount => widget.showGen ? 5 : 4;
   bool dragging = false;
   int? pendingSelection;
   @override
@@ -39,7 +42,7 @@ class _LiquidNavigationState extends State<LiquidNavigation>
   }
 
   void settle(int index, {bool notify = true, double velocity = 0}) {
-    final target = index.clamp(0, 3);
+    final target = index.clamp(0, tabCount - 1);
     if (StudioScope.of(context).reduceMotion ||
         MediaQuery.disableAnimationsOf(context)) {
       position.value = target.toDouble();
@@ -71,33 +74,35 @@ class _LiquidNavigationState extends State<LiquidNavigation>
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final width = math.min(304.0, constraints.maxWidth * .74);
+      final width = math.min(
+        widget.showGen ? 354.0 : 304.0,
+        constraints.maxWidth * (widget.showGen ? .86 : .74),
+      );
       return Center(
         child: SizedBox(
           width: width,
           height: 60,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTapUp: (d) =>
-                settle(((d.localPosition.dx - 4) / ((width - 8) / 4)).floor()),
+            onTapUp: (d) => settle(
+              ((d.localPosition.dx - 4) / ((width - 8) / tabCount)).floor(),
+            ),
             onHorizontalDragStart: (_) {
               position.stop();
               setState(() => dragging = true);
             },
             onHorizontalDragUpdate: (d) => position.value =
-                ((d.localPosition.dx - 4) / ((width - 8) / 4) - .5).clamp(
-                  0.0,
-                  3.0,
-                ),
+                ((d.localPosition.dx - 4) / ((width - 8) / tabCount) - .5)
+                    .clamp(0.0, (tabCount - 1).toDouble()),
             onHorizontalDragEnd: (details) {
-              final slot = (width - 8) / 4;
+              final slot = (width - 8) / tabCount;
               final velocity = ((details.primaryVelocity ?? 0) / slot).clamp(
                 -10.0,
                 10.0,
               );
               final target = (position.value + velocity * .07).round().clamp(
                 0,
-                3,
+                tabCount - 1,
               );
               setState(() => dragging = false);
               settle(target, velocity: velocity);
@@ -117,7 +122,7 @@ class _LiquidNavigationState extends State<LiquidNavigation>
                 child: AnimatedBuilder(
                   animation: position,
                   builder: (context, _) {
-                    final slot = (width - 8) / 4;
+                    final slot = (width - 8) / tabCount;
                     return Stack(
                       clipBehavior: Clip.none,
                       children: [
@@ -128,7 +133,11 @@ class _LiquidNavigationState extends State<LiquidNavigation>
                           width: slot,
                           child: Transform.translate(
                             offset: Offset(
-                              slot * position.value.clamp(0.0, 3.0),
+                              slot *
+                                  position.value.clamp(
+                                    0.0,
+                                    (tabCount - 1).toDouble(),
+                                  ),
                               0,
                             ),
                             child: Transform.scale(
@@ -148,7 +157,7 @@ class _LiquidNavigationState extends State<LiquidNavigation>
                           ),
                         ),
                         Row(
-                          children: List.generate(4, (i) {
+                          children: List.generate(tabCount, (i) {
                             final intensity = (1 - (position.value - i).abs())
                                 .clamp(0.0, 1.0);
                             final color = Color.lerp(
@@ -160,7 +169,7 @@ class _LiquidNavigationState extends State<LiquidNavigation>
                               child: Semantics(
                                 button: true,
                                 selected: widget.selected == i,
-                                label: ['创作', '修图', '作品', '设置'][i],
+                                label: ['创作', '修图', '作品', '设置', 'gen'][i],
                                 onTap: () => settle(i),
                                 child: ExcludeSemantics(
                                   child: Column(
@@ -172,13 +181,14 @@ class _LiquidNavigationState extends State<LiquidNavigation>
                                           Icons.tune_rounded,
                                           Icons.grid_view_outlined,
                                           Icons.settings_outlined,
+                                          Icons.dashboard_customize_outlined,
                                         ][i],
                                         size: 21,
                                         color: color,
                                       ),
                                       const SizedBox(height: 3),
                                       Text(
-                                        ['创作', '修图', '作品', '设置'][i],
+                                        ['创作', '修图', '作品', '设置', 'gen'][i],
                                         style: TextStyle(
                                           fontSize: 11,
                                           height: 1.1,

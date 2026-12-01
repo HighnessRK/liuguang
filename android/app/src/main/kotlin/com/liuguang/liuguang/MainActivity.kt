@@ -108,11 +108,25 @@ class MainActivity : FlutterActivity() {
                 }
                 "beginProcessing" -> {
                     try {
+                        val prefs = getPreferences(MODE_PRIVATE)
+                        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("processing_notifications_prompted", false)
+                            && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                            prefs.edit().putBoolean("processing_notifications_prompted", true).apply()
+                            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 916)
+                        }
                         val service = Intent(this, ProcessingService::class.java).putExtra("cloud", call.argument<Boolean>("cloud") ?: true).putExtra("local", call.argument<Boolean>("local") ?: false)
                         if (ProcessingService.running) startService(service) else startForegroundService(service)
                         result.success(null)
                     }
                     catch(e: Exception) { result.error("foreground", "后台任务启动失败", null) }
+                }
+                "imageTaskUpdate", "imageTaskFinish" -> {
+                    val id = call.argument<Int>("id") ?: 0
+                    val title = call.argument<String>("title") ?: "图片处理"
+                    val detail = call.argument<String>("detail") ?: "正在处理"
+                    ProcessingService.update(this, id, title, detail,
+                        call.argument<Int>("progress"), call.method == "imageTaskFinish")
+                    result.success(null)
                 }
                 "endProcessing" -> { stopService(Intent(this, ProcessingService::class.java)); result.success(null) }
 
