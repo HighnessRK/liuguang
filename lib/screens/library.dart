@@ -401,120 +401,131 @@ class _LibraryScreenState extends State<LibraryScreen>
                                 onReuse: widget.onReuse,
                               );
                             },
-                            child: Glass(
-                              padding: EdgeInsets.zero,
-                              radius: 22,
-                              blur: false,
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Expanded(
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        _ArtworkHero(
-                                          art: art,
-                                          fit: BoxFit.cover,
-                                        ),
-                                        if (selected.contains(art.id))
-                                          Positioned(
-                                            left: 10,
-                                            top: 10,
-                                            child: Semantics(
-                                              label: '已选中',
-                                              selected: true,
-                                              child: Container(
-                                                key: const ValueKey(
-                                                  'artwork-selected-check',
-                                                ),
-                                                width: 30,
-                                                height: 30,
-                                                decoration: BoxDecoration(
-                                                  color: const Color(
-                                                    0xff16884b,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(
+                                studioRadius(context, 22),
+                              ),
+                              child: ColoredBox(
+                                color: isDark(context)
+                                    ? const Color(0xff202631)
+                                    : const Color(0xfffcfcfe),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Expanded(
+                                      child: Stack(
+                                        fit: StackFit.expand,
+                                        children: [
+                                          _ArtworkHero(
+                                            art: art,
+                                            fit: BoxFit.cover,
+                                          ),
+                                          if (selected.contains(art.id))
+                                            Positioned(
+                                              left: 10,
+                                              top: 10,
+                                              child: Semantics(
+                                                label: '已选中',
+                                                selected: true,
+                                                child: Container(
+                                                  key: const ValueKey(
+                                                    'artwork-selected-check',
                                                   ),
-                                                  shape: BoxShape.circle,
-                                                  border: Border.all(
-                                                    color: Colors.white,
-                                                    width: 2,
-                                                  ),
-                                                  boxShadow: const [
-                                                    BoxShadow(
-                                                      color: Color(0x55000000),
-                                                      blurRadius: 6,
-                                                      offset: Offset(0, 2),
+                                                  width: 30,
+                                                  height: 30,
+                                                  decoration: BoxDecoration(
+                                                    color: const Color(
+                                                      0xff16884b,
                                                     ),
-                                                  ],
+                                                    shape: BoxShape.circle,
+                                                    border: Border.all(
+                                                      color: Colors.white,
+                                                      width: 2,
+                                                    ),
+                                                    boxShadow: const [
+                                                      BoxShadow(
+                                                        color: Color(
+                                                          0x55000000,
+                                                        ),
+                                                        blurRadius: 6,
+                                                        offset: Offset(0, 2),
+                                                      ),
+                                                    ],
+                                                  ),
+                                                  child: const Icon(
+                                                    Icons.check_rounded,
+                                                    color: Colors.white,
+                                                    size: 22,
+                                                  ),
                                                 ),
-                                                child: const Icon(
-                                                  Icons.check_rounded,
+                                              ),
+                                            ),
+                                          Positioned(
+                                            top: 9,
+                                            right: 9,
+                                            child: GestureDetector(
+                                              behavior: HitTestBehavior.opaque,
+                                              onTap: () async {
+                                                art.favorite = !art.favorite;
+                                                await widget.store
+                                                    .saveCatalog();
+                                              },
+                                              child: Container(
+                                                padding: const EdgeInsets.all(
+                                                  7,
+                                                ),
+                                                decoration: const BoxDecoration(
+                                                  color: Colors.black38,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                                child: Icon(
+                                                  art.favorite
+                                                      ? Icons.favorite_rounded
+                                                      : Icons
+                                                            .favorite_border_rounded,
+                                                  size: 16,
                                                   color: Colors.white,
-                                                  size: 22,
                                                 ),
                                               ),
                                             ),
                                           ),
-                                        Positioned(
-                                          top: 9,
-                                          right: 9,
-                                          child: GestureDetector(
-                                            behavior: HitTestBehavior.opaque,
-                                            onTap: () async {
-                                              art.favorite = !art.favorite;
-                                              await widget.store.saveCatalog();
-                                            },
-                                            child: Container(
-                                              padding: const EdgeInsets.all(7),
-                                              decoration: const BoxDecoration(
-                                                color: Colors.black38,
-                                                shape: BoxShape.circle,
-                                              ),
-                                              child: Icon(
-                                                art.favorite
-                                                    ? Icons.favorite_rounded
-                                                    : Icons
-                                                          .favorite_border_rounded,
-                                                size: 16,
-                                                color: Colors.white,
-                                              ),
+                                        ],
+                                      ),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        13,
+                                        12,
+                                        13,
+                                        12,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            art.kind,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.w500,
                                             ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      13,
-                                      12,
-                                      13,
-                                      12,
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          art.kind,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.w500,
+                                          const SizedBox(height: 5),
+                                          Text(
+                                            '${art.width} × ${art.height}',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              color: muted(context),
+                                            ),
                                           ),
-                                        ),
-                                        const SizedBox(height: 5),
-                                        Text(
-                                          '${art.width} × ${art.height}',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: muted(context),
-                                          ),
-                                        ),
-                                      ],
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           );
@@ -811,10 +822,9 @@ class _ArtworkHero extends StatelessWidget {
                 image(_artworkImage(art, 1400), fit, fallback: base),
           )
         : base;
-    final clipped = ClipRRect(
-      borderRadius: detail ? artworkDetailCorners : artworkTileCorners,
-      child: content,
-    );
+    final clipped = detail
+        ? ClipRRect(borderRadius: artworkDetailCorners, child: content)
+        : content;
     if (MediaQuery.disableAnimationsOf(context)) return clipped;
     return Hero(
       tag: 'artwork_${art.id}',
@@ -1262,39 +1272,43 @@ class _GifComposerState extends State<GifComposer> {
       return;
     }
     setState(() => busy = true);
-    try {
-      await beginProcessing(local: true);
-      final data = <Uint8List>[];
-      for (final path in frames) {
-        data.add(await File(path).readAsBytes());
+    return StudioImageNotification.run('GIF 合成', () async {
+      try {
+        await beginProcessing(local: true);
+        final data = <Uint8List>[];
+        for (final path in frames) {
+          data.add(await File(path).readAsBytes());
+        }
+        StudioImageNotification.current?.update('正在合成 ${frames.length} 帧');
+        final gif = await compute(encodeAnimation, {
+          'frames': data,
+          'duration': duration,
+          'colors': colors,
+        });
+        final art = await saveArtwork(
+          widget.store,
+          gif,
+          prompt: 'GIF 动画 · ${frames.length} 帧 · $duration ms/帧',
+          model: '本地合成',
+          kind: 'GIF',
+        );
+        await saveToGallery(art.path);
+        if (mounted) {
+          toast(context, 'GIF 已保存到作品与相册');
+          Navigator.pop(context);
+        }
+      } catch (e) {
+        StudioImageNotification.current?.finish('处理失败');
+        if (mounted) {
+          toast(context, describeError(e));
+        }
+      } finally {
+        await endProcessing(local: true);
+        if (mounted) {
+          setState(() => busy = false);
+        }
       }
-      final gif = await compute(encodeAnimation, {
-        'frames': data,
-        'duration': duration,
-        'colors': colors,
-      });
-      final art = await saveArtwork(
-        widget.store,
-        gif,
-        prompt: 'GIF 动画 · ${frames.length} 帧 · $duration ms/帧',
-        model: '本地合成',
-        kind: 'GIF',
-      );
-      await saveToGallery(art.path);
-      if (mounted) {
-        toast(context, 'GIF 已保存到作品与相册');
-        Navigator.pop(context);
-      }
-    } catch (e) {
-      if (mounted) {
-        toast(context, describeError(e));
-      }
-    } finally {
-      await endProcessing(local: true);
-      if (mounted) {
-        setState(() => busy = false);
-      }
-    }
+    });
   }
 
   @override

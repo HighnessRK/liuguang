@@ -77,13 +77,17 @@ flutter test --no-pub
 
 构建脚本读取当前 Windows 系统代理用于本次 Gradle 命令，不更改系统代理。跨盘 Pub 缓存采用关闭 Kotlin 增量缓存的配置。当前 Flutter 在中文路径下的 LSP 检查有长度计算问题，使用 `dart analyze`；aapt 读取中文路径 APK 的元数据可能失败，APK 可经 adb 直接安装。
 
-`tools/install.ps1` 和真机测试脚本可在已授权的 USB 调试设备上识别「琉光」安装提示，点击「继续安装」。真机测试请从无中文的驱动器映射路径运行。脚本使用 `--no-uninstall` 保留安装和用户数据。直接执行设备测试时也须保留此参数。
+`tools/install.ps1` 和真机测试脚本可在已授权的 USB 调试设备上识别「琉光」安装提示，点击「继续安装」。真机测试请从无中文的驱动器映射路径运行。脚本使用 `--no-uninstall` 保留测试版。Android 调试构建使用独立包名 `com.liuguang.liuguang.qa`，作品和设置与正式版分开。
 
 `.signing/liuguang-release.jks` 和 `android/key.properties` 是已被 Git 忽略的私有签名材料。请私下备份，后续更新必须使用同一签名。签名脚本不会覆盖已有材料。
 
 验证范围见 [验证记录](docs/VALIDATION.md)。用户选择自行填写服务商，因此没有消费商业 API 额度；真实服务的权限、计费和生成质量尚未验证。
 
 ## 研究资料与许可
+
+- [UI Moments](https://github.com/guanmo-ai/ui-moments) 的 Ink Switch 和 Leaf Tabs 用于开关、分段控件的动效参考，Flutter 端独立实现。
+- [FlexColorScheme](https://github.com/rydmike/flex_color_scheme) 和 [Material Color Utilities](https://github.com/material-foundation/material-color-utilities) 用于独立配置色彩、表面与对比度的设计参考。
+- [dsh-image-gen](https://github.com/shanliuling/dsh-image-gen) 用于 gen 工作流参考，Flutter 原生界面和灵感文本由本项目实现。
 
 - [Miuix KMP](https://github.com/compose-miuix-ui/miuix/tree/v0.8.8)：Apache-2.0，许可随应用打包。
 - [Liquid-Glass-Android](https://github.com/QWEA0/Liquid-Glass-Android/tree/v2.0.11)：MIT，许可随应用打包。

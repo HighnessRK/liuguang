@@ -283,7 +283,14 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     if (widget.store.prefs.getBool('restore_checkpoint') == true) {
       widget.store.prefs.remove('restore_checkpoint');
-      index = (widget.store.prefs.getInt('last_page') ?? 0).clamp(0, 4);
+      final savedTab = widget.store.prefs.getInt('last_page') ?? 0;
+      index = widget.store.prefs.getInt('nav_order') == 2
+          ? savedTab.clamp(0, 4)
+          : switch (savedTab) {
+              3 => 4,
+              4 => 3,
+              _ => savedTab.clamp(0, 2),
+            };
       try {
         final checkpoint = jsonDecode(
           widget.store.prefs.getString('editor_checkpoint') ?? '{}',
@@ -298,6 +305,7 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
       await widget.store.memoryCheckpoint?.call(call.arguments == true);
+      await widget.store.prefs.setInt('nav_order', 2);
       await widget.store.prefs.setInt('last_page', index);
       await widget.store.prefs.setBool('restore_checkpoint', true);
       await widget.store.saveCatalog();
@@ -339,7 +347,7 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
               Positioned.fill(
                 child: StudioTabInset(
                   bottom: MediaQuery.viewInsetsOf(context).bottom == 0
-                      ? MediaQuery.paddingOf(context).bottom + 90
+                      ? MediaQuery.paddingOf(context).bottom + 74
                       : 0,
                   child: IndexedStack(
                     index: index,
@@ -349,7 +357,7 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
                                 store: widget.store,
                                 api: api,
                                 initialPrompt: reusedPrompt,
-                                onSettings: () => setState(() => index = 3),
+                                onSettings: () => setState(() => index = 4),
                                 onEdit: edit,
                                 onOpenLibrary: (art) {
                                   setState(() => index = 2);
@@ -374,7 +382,7 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
                                   editorPath = null;
                                   editorRevision++;
                                 }),
-                                onSettings: () => setState(() => index = 3),
+                                onSettings: () => setState(() => index = 4),
                               ),
                               LibraryScreen(
                                 store: widget.store,
@@ -392,16 +400,16 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
                                   index = 0;
                                 }),
                               ),
-                              SettingsScreen(store: widget.store, api: api),
                               GenScreen(
                                 store: widget.store,
                                 api: api,
-                                onSettings: () => setState(() => index = 3),
+                                onSettings: () => setState(() => index = 4),
                                 onArtwork: (art) {
                                   setState(() => index = 2);
                                   openArtwork(context, widget.store, art, edit);
                                 },
                               ),
+                              SettingsScreen(store: widget.store, api: api),
                             ]
                             .asMap()
                             .entries
@@ -421,7 +429,7 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
                 Positioned(
                   left: 0,
                   right: 0,
-                  bottom: MediaQuery.paddingOf(context).bottom + 14,
+                  bottom: MediaQuery.paddingOf(context).bottom + 10,
                   child: LiquidNavigation(
                     selected: index,
                     showGen: true,
@@ -433,8 +441,8 @@ class _StudioHomeState extends State<StudioHome> with WidgetsBindingObserver {
                             'create_tab_open',
                             'editor_tab_open',
                             'library_tab_open',
-                            'settings_tab_open',
                             'gen_tab_open',
+                            'settings_tab_open',
                           ][i],
                         ),
                       );

@@ -25,7 +25,7 @@ $taskJob = Start-Job -ArgumentList $taskRoot,$taskFlutter,$Device,$taskLog,$Live
     $env:PUB_HOSTED_URL = 'https://pub.dev'
     $OutputEncoding = [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     # Flutter defaults to uninstalling the package when integration tests finish.
-    # Retain the installed package and its private data on a user's device.
+    # Debug builds use com.liuguang.liuguang.qa and never share production data.
     $testArguments = @('test','--no-pub','--no-uninstall',$testPath,'-d',$device,
         "--dart-define=LIVE_PROVIDER_TEST=$($live.ToString().ToLower())",
         "--dart-define=LIVE_PROXY_PORT=$proxyPort", "--dart-define=LIVE_SUBMIT_LIMIT=$submitLimit")
@@ -39,7 +39,7 @@ try {
         if (-not $taskConfirmed) {
             & $taskAdb -s $Device shell uiautomator dump /sdcard/liuguang-install.xml 2>$null | Out-Null
             $taskXml = & $taskAdb -s $Device shell cat /sdcard/liuguang-install.xml 2>$null
-            if ($taskXml -and $taskXml.Contains('琉光') -and $taskXml.Contains('USB安装提示')) {
+            if ($taskXml -and $taskXml.Contains('琉光测试版') -and $taskXml.Contains('USB安装提示')) {
                 [xml]$taskUi = $taskXml
                 $taskButton = $taskUi.SelectSingleNode("//*[@text='继续安装' and @enabled='true']")
                 if ($taskButton -and $taskButton.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {

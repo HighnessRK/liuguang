@@ -381,6 +381,113 @@ class AppearanceSettings extends StatelessWidget {
             ],
           ),
         ),
+        const SectionLabel('界面风格'),
+        SettingsPanel(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('背景样式'),
+              const SizedBox(height: 7),
+              GlassSegments(
+                labels: const ['光晕', '棱镜', '渐变', '纯色'],
+                selected: store.backdrop.index,
+                onChanged: (i) {
+                  store.backdrop = StudioBackdrop.values[i];
+                  store.saveSettings();
+                },
+              ),
+              if (store.backdrop != StudioBackdrop.plain) ...[
+                const SizedBox(height: 10),
+                GlassSlider(
+                  label: '背景色彩强度',
+                  value: store.atmosphere,
+                  min: 0,
+                  max: 1,
+                  onChanged: (v) {
+                    store.atmosphere = v;
+                    store.refresh();
+                  },
+                  onChangeEnd: (_) => store.saveSettings(),
+                ),
+              ],
+              const SizedBox(height: 12),
+              const Text('控件圆角'),
+              const SizedBox(height: 7),
+              GlassSegments(
+                labels: const ['默认', '圆润', '利落'],
+                selected: store.corners.index,
+                onChanged: (i) {
+                  store.corners = StudioCorners.values[i];
+                  store.saveSettings();
+                },
+              ),
+              const SizedBox(height: 12),
+              const Text('强调色'),
+              const SizedBox(height: 7),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  GlassButton(
+                    '随主题',
+                    small: true,
+                    primary: !store.useCustomAccent,
+                    onTap: () {
+                      store.useCustomAccent = false;
+                      store.accent = paletteById(store.palette).primary;
+                      store.saveSettings();
+                    },
+                  ),
+                  for (final (index, value) in const [
+                    0xff2e68cd,
+                    0xff147b80,
+                    0xffa84b75,
+                    0xff654cc2,
+                    0xffa95830,
+                    0xff47774a,
+                    0xff526177,
+                  ].indexed)
+                    Semantics(
+                      label: const [
+                        '蓝',
+                        '青',
+                        '玫红',
+                        '紫',
+                        '暖橙',
+                        '绿',
+                        '石板灰',
+                      ][index],
+                      button: true,
+                      selected: store.useCustomAccent && store.accent == value,
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () {
+                          store.useCustomAccent = true;
+                          store.accent = value;
+                          store.saveSettings();
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: CircleAvatar(
+                            radius: 15,
+                            backgroundColor: Color(value),
+                            child:
+                                store.useCustomAccent && store.accent == value
+                                ? const Icon(
+                                    Icons.check_rounded,
+                                    size: 16,
+                                    color: Colors.white,
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
         const SectionLabel('主题氛围', caption: '背景与控件一起改变'),
         LayoutBuilder(
           builder: (context, constraints) {
@@ -400,7 +507,8 @@ class AppearanceSettings extends StatelessWidget {
                       child: GestureDetector(
                         onTap: () {
                           store.palette = palette.id;
-                          store.accent = palette.primary;
+                          if (!store.useCustomAccent)
+                            store.accent = palette.primary;
                           store.saveSettings();
                         },
                         child: Column(

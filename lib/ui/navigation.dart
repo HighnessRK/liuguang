@@ -29,6 +29,20 @@ class _LiquidNavigationState extends State<LiquidNavigation>
     value: widget.selected.toDouble(),
   );
   int get tabCount => widget.showGen ? 5 : 4;
+  List<String> get labels => [
+    '创作',
+    '修图',
+    '作品',
+    if (widget.showGen) 'gen',
+    '设置',
+  ];
+  List<IconData> get icons => [
+    Icons.auto_awesome_outlined,
+    Icons.tune_rounded,
+    Icons.grid_view_outlined,
+    if (widget.showGen) Icons.dashboard_customize_outlined,
+    Icons.settings_outlined,
+  ];
   bool dragging = false;
   int? pendingSelection;
   @override
@@ -75,13 +89,13 @@ class _LiquidNavigationState extends State<LiquidNavigation>
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final width = math.min(
-        widget.showGen ? 354.0 : 304.0,
-        constraints.maxWidth * (widget.showGen ? .86 : .74),
+        widget.showGen ? 324.0 : 304.0,
+        constraints.maxWidth * (widget.showGen ? .82 : .74),
       );
       return Center(
         child: SizedBox(
           width: width,
-          height: 60,
+          height: widget.showGen ? 52 : 60,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapUp: (d) => settle(
@@ -117,7 +131,7 @@ class _LiquidNavigationState extends State<LiquidNavigation>
                 separateLayer: true,
                 liveBackdrop: true,
                 opacity: isDark(context) ? .28 : .18,
-                refraction: 1.8,
+                refraction: .85,
                 padding: const EdgeInsets.all(4),
                 child: AnimatedBuilder(
                   animation: position,
@@ -143,14 +157,28 @@ class _LiquidNavigationState extends State<LiquidNavigation>
                             child: Transform.scale(
                               scaleX: dragging ? 1.06 : 1,
                               scaleY: dragging ? .96 : 1,
-                              child: BackdropGroup(
-                                child: Glass(
-                                  radius: 99,
-                                  opacity: isDark(context) ? .32 : .36,
-                                  blur: false,
-                                  tint: accent(context),
-                                  padding: EdgeInsets.zero,
-                                  child: const SizedBox.expand(),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 1,
+                                  vertical: 1,
+                                ),
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(22),
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: [
+                                        accent(context).withValues(alpha: .24),
+                                        accent(context).withValues(alpha: .11),
+                                      ],
+                                    ),
+                                    border: Border.all(
+                                      color: accent(context).withValues(
+                                        alpha: isDark(context) ? .22 : .14,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -169,26 +197,20 @@ class _LiquidNavigationState extends State<LiquidNavigation>
                               child: Semantics(
                                 button: true,
                                 selected: widget.selected == i,
-                                label: ['创作', '修图', '作品', '设置', 'gen'][i],
+                                label: labels[i],
                                 onTap: () => settle(i),
                                 child: ExcludeSemantics(
                                   child: Column(
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     children: [
                                       Icon(
-                                        [
-                                          Icons.auto_awesome_outlined,
-                                          Icons.tune_rounded,
-                                          Icons.grid_view_outlined,
-                                          Icons.settings_outlined,
-                                          Icons.dashboard_customize_outlined,
-                                        ][i],
-                                        size: 21,
+                                        icons[i],
+                                        size: widget.showGen ? 19 : 21,
                                         color: color,
                                       ),
                                       const SizedBox(height: 3),
                                       Text(
-                                        ['创作', '修图', '作品', '设置', 'gen'][i],
+                                        labels[i],
                                         style: TextStyle(
                                           fontSize: 11,
                                           height: 1.1,

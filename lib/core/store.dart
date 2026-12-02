@@ -117,6 +117,11 @@ class AppStore extends ChangeNotifier {
   int accent = 0xff2e68cd;
   bool advancedMaterials = false;
   StudioMaterial glassMaterial = StudioMaterial.liquid;
+  StudioBackdrop backdrop = StudioBackdrop.aurora;
+  StudioCorners corners = StudioCorners.rounded;
+  double atmosphere = .65;
+  bool useCustomAccent = false;
+
   double glassOpacity = .22, blur = 12, textScale = 1;
   bool haptics = true, reduceMotion = false, highContrast = false;
   String? storageWarning;
@@ -194,6 +199,16 @@ class AppStore extends ChangeNotifier {
         glassMaterial = j['glassMaterial'] == 'gaussian'
             ? StudioMaterial.gaussian
             : StudioMaterial.liquid;
+        backdrop = StudioBackdrop.values.firstWhere(
+          (v) => v.name == j['backdrop'],
+          orElse: () => StudioBackdrop.aurora,
+        );
+        corners = StudioCorners.values.firstWhere(
+          (v) => v.name == j['corners'],
+          orElse: () => StudioCorners.rounded,
+        );
+        atmosphere = ((j['atmosphere'] as num?)?.toDouble() ?? .65).clamp(0, 1);
+        useCustomAccent = j['useCustomAccent'] == true;
         glassOpacity = (j['glassOpacity'] as num?)?.toDouble() ?? glassOpacity;
         blur = (j['blur'] as num?)?.toDouble() ?? blur;
         textScale = (j['textScale'] as num?)?.toDouble() ?? textScale;
@@ -338,6 +353,10 @@ class AppStore extends ChangeNotifier {
         'accent': accent,
         'advancedMaterials': advancedMaterials,
         'glassMaterial': glassMaterial.name,
+        'backdrop': backdrop.name,
+        'corners': corners.name,
+        'atmosphere': atmosphere,
+        'useCustomAccent': useCustomAccent,
         'glassOpacity': glassOpacity,
         'blur': blur,
         'textScale': textScale,

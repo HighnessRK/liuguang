@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../core/api.dart';
@@ -70,6 +71,7 @@ class _EditorScreenState extends State<EditorScreen>
   double? taskProgress;
   bool manualLens = false;
   bool analyzeLens = true, nightLens = false, expandControls = false;
+  double? previewFraction;
   final taskHistory = <String>[];
   double lensDepth = .5;
   int taskSeconds = 0;
@@ -621,7 +623,7 @@ class _EditorScreenState extends State<EditorScreen>
     FocusManager.instance.primaryFocus?.unfocus();
     final model = widget.store.imageApi.model;
     final originalWidth = image!.width, originalHeight = image!.height;
-    final requestOptions = matchedPhotoOptions(
+    var requestOptions = matchedPhotoOptions(
       originalWidth,
       originalHeight,
       edge: cloudEdge,
@@ -629,6 +631,7 @@ class _EditorScreenState extends State<EditorScreen>
 
     final toneStyle = lensStyle, toneStrength = lensStrength;
     final night = lens && nightLens;
+    if (night) requestOptions = compatibleNightOptions(requestOptions, model);
     taskHistory.clear();
     taskTitle = '正在处理照片';
     taskTitle = redraw
@@ -641,152 +644,168 @@ class _EditorScreenState extends State<EditorScreen>
     beginTask(lens ? '正在准备增强副本' : '正在准备选区');
     token = CancelToken();
     String? uploadCopy;
-    try {
-      await beginProcessing();
-      final normalized = await renderEdited(
-        path!,
-        a,
-        maxEdge: lens || portrait || redraw ? 2048 : null,
-        format: lens || portrait || redraw ? 'jpeg' : 'png',
-        quality: 92,
-      );
-      if (token!.isCancelled) throw token!.cancelError!;
-      final source = await widget.store.writeImage(
-        normalized['bytes'],
-        imageExtension(normalized['bytes']),
-      );
-      uploadCopy = source;
-      final mask = lens || portrait || redraw ? null : await maskBytes();
-      String scene = '';
-      if (lens && analyzeLens) {
-        if (mounted) setState(() => activity = '正在识别主体与空间层次');
-        scene = await widget.api.describeImage(
-          source,
-          cancelToken: token,
-          goal: night
-              ? 'brief:分析夜景中的灯光与反光、高光溢出、暗部层次、混合色温、噪点和需要保留的构图。'
-              : 'depth',
+    return StudioImageNotification.run(taskTitle, () async {
+      try {
+        await beginProcessing();
+        final normalized = await renderEdited(
+          path!,
+          a,
+          maxEdge: lens || portrait || redraw ? 2048 : null,
+          format: lens || portrait || redraw ? 'jpeg' : 'png',
+          quality: 92,
         );
-      }
-      if (!mounted || token?.isCancelled != false) return;
-      final instruction = redraw
-          ? '高清重绘原图，保留主体身份、构图、色彩、文字和所有物体，只改善清晰度、细节与噪点，不添加或移除内容。'
-          : portrait
-          ? '人像美化：${portraitNames[portraitStyle]}，强度 ${(portraitStrength * 100).round()}%。保持原图人物身份、年龄、肤色特征、五官比例、发丝、动作、服装、背景与构图。仅作自然皮肤质感、瑕疵淡化和光影优化，保留毛孔与真实肌理，避免塑料皮肤，不新增人物或改变身形。${["温和柔肤与淡化细小瑕疵", "均衡人脸曝光，通透提亮而不过曝", "温暖肤色与柔和人像补光", "自然改善气色，克制的红润肤色", "细腻黑白人像，保留丰富灰阶与立体光影"][portraitStyle]}。'
-          : lens
-          ? '${night ? nightLensPrompt : lensPrompt}\n画面分析：$scene\n景深虚化强度 ${(lensDepth * 100).round()}%，0 为保留清晰背景，100 为强烈虚化；根据实际主体与前中远景安排焦外过渡。${night ? '' : '\n影调方向：${lensToneNames[toneStyle]}，影调强度 ${(toneStrength * 100).round()}%，明暗层次鲜明、色彩分离自然，避免平淡灰雾。'}'
-          : '${editPrompt.text}\n\n仅修改蒙版透明区域。保持其余区域的主体、人物身份、构图与光照，不添加额外元素。';
-      Future<void> applyReply(ImageReply response) async {
-        if (!mounted || token?.isCancelled != false) return;
-        Uint8List result = response.images.first;
-        int? modelWidth, modelHeight;
-        if (lens && !night) {
-          if (mounted) setState(() => activity = '正在精修影调与保存画布');
-          final finished = await compute(finishLensImage, {
-            'bytes': result,
-            'style': toneStyle,
-            'strength': toneStrength,
-          });
-          result = finished['bytes'];
-          modelWidth = finished['modelWidth'];
-          modelHeight = finished['modelHeight'];
-        }
-        if (mask != null) {
-          result = await compute(compositeMasked, {
-            'original': normalized['bytes'],
-            'generated': result,
-            'mask': mask,
-          });
+        if (token!.isCancelled) throw token!.cancelError!;
+        final source = await widget.store.writeImage(
+          normalized['bytes'],
+          imageExtension(normalized['bytes']),
+        );
+        uploadCopy = source;
+        final mask = lens || portrait || redraw ? null : await maskBytes();
+        String scene = '';
+        if (lens && analyzeLens) {
+          final analysisStage = night ? '正在分析夜景的光源与暗部' : '正在识别主体与空间层次';
+          StudioImageNotification.current?.update(analysisStage);
+          if (mounted) setState(() => activity = analysisStage);
+          try {
+            scene = await widget.api.describeImage(
+              source,
+              cancelToken: token,
+              goal: night
+                  ? 'brief:分析夜景中的灯光与反光、高光溢出、暗部层次、混合色温、噪点和需要保留的构图。'
+                  : 'depth',
+            );
+          } catch (_) {
+            if (!night || token?.isCancelled == true) rethrow;
+            const fallback = '识图暂不可用 · 正在直接处理夜景';
+            StudioImageNotification.current?.update(fallback);
+            if (mounted) setState(() => activity = fallback);
+            scene = '请依据上传照片直接判断灯光、倒影和暗部细节。';
+          }
         }
         if (token?.isCancelled == true) throw token!.cancelError!;
-        if (mounted) setState(() => activity = '正在保存结果');
-        final art = await saveArtwork(
-          widget.store,
-          result,
+        if (!mounted) return;
+        final instruction = redraw
+            ? '高清重绘原图，保留主体身份、构图、色彩、文字和所有物体，只改善清晰度、细节与噪点，不添加或移除内容。'
+            : portrait
+            ? '人像美化：${portraitNames[portraitStyle]}，强度 ${(portraitStrength * 100).round()}%。保持原图人物身份、年龄、肤色特征、五官比例、发丝、动作、服装、背景与构图。仅作自然皮肤质感、瑕疵淡化和光影优化，保留毛孔与真实肌理，避免塑料皮肤，不新增人物或改变身形。${["温和柔肤与淡化细小瑕疵", "均衡人脸曝光，通透提亮而不过曝", "温暖肤色与柔和人像补光", "自然改善气色，克制的红润肤色", "细腻黑白人像，保留丰富灰阶与立体光影"][portraitStyle]}。'
+            : lens
+            ? '${night ? nightLensPrompt : lensPrompt}\n画面分析：$scene\n景深虚化强度 ${(lensDepth * 100).round()}%，0 为保留清晰背景，100 为强烈虚化；根据实际主体与前中远景安排焦外过渡。${night ? '' : '\n影调方向：${lensToneNames[toneStyle]}，影调强度 ${(toneStrength * 100).round()}%，明暗层次鲜明、色彩分离自然，避免平淡灰雾。'}'
+            : '${editPrompt.text}\n\n仅修改蒙版透明区域。保持其余区域的主体、人物身份、构图与光照，不添加额外元素。';
+        Future<void> applyReply(ImageReply response) async {
+          if (!mounted || token?.isCancelled != false) return;
+          Uint8List result = response.images.first;
+          int? modelWidth, modelHeight;
+          if (lens && !night) {
+            if (mounted) setState(() => activity = '正在精修影调与保存画布');
+            final finished = await compute(finishLensImage, {
+              'bytes': result,
+              'style': toneStyle,
+              'strength': toneStrength,
+            });
+            result = finished['bytes'];
+            modelWidth = finished['modelWidth'];
+            modelHeight = finished['modelHeight'];
+          }
+          if (mask != null) {
+            result = await compute(compositeMasked, {
+              'original': normalized['bytes'],
+              'generated': result,
+              'mask': mask,
+            });
+          }
+          if (token?.isCancelled == true) throw token!.cancelError!;
+          if (mounted) setState(() => activity = '正在保存结果');
+          final art = await saveArtwork(
+            widget.store,
+            result,
+            prompt: instruction,
+            model: model,
+            kind: redraw
+                ? '高清重绘'
+                : portrait
+                ? 'AI 人像美化'
+                : lens
+                ? (night ? '传奇二瞬 · 夜景美化' : '传奇二瞬')
+                : '局部修图',
+            modelWidth: modelWidth,
+            modelHeight: modelHeight,
+            parameters: {
+              ...requestOptions.toJson(),
+              if (lens) 'depth': lensDepth,
+              if (lens) 'tone': toneStrength,
+              if (night) 'mode': 'night',
+            },
+          );
+          remember();
+          await load(art.path, reset: false);
+          if (mounted) {
+            setState(() {
+              a = Adjustments();
+              strokes = [];
+            });
+            savedState = imageState;
+            toast(context, '已完成并保存到作品，可撤销返回原图');
+          }
+        }
+
+        var didApply = false;
+        final response = await widget.api.generate(
           prompt: instruction,
-          model: model,
-          kind: redraw
+          options: GenerationOptions(
+            width: requestOptions.width,
+            height: requestOptions.height,
+            count: 1,
+            quality: 'high',
+            format: 'png',
+            moderation: widget.store.defaults.moderation,
+          ),
+          inputs: [source],
+          mask: mask,
+          cancelToken: token,
+          operation: redraw
               ? '高清重绘'
               : portrait
               ? 'AI 人像美化'
               : lens
               ? (night ? '传奇二瞬 · 夜景美化' : '传奇二瞬')
               : '局部修图',
-          modelWidth: modelWidth,
-          modelHeight: modelHeight,
-          parameters: {
-            ...requestOptions.toJson(),
-            if (lens) 'depth': lensDepth,
-            if (lens) 'tone': toneStrength,
-            if (night) 'mode': 'night',
+          onStage: (stage) {
+            if (mounted && activity != stage)
+              setState(() {
+                activity = stage;
+                taskProgress = stageProgress(stage);
+                taskHistory.insert(0, stage);
+                if (taskHistory.length > 8) taskHistory.removeLast();
+              });
+          },
+          onResult: (result) async {
+            await applyReply(result);
+            didApply = true;
           },
         );
-        remember();
-        await load(art.path, reset: false);
+        if (!didApply) await applyReply(response);
+      } catch (e) {
+        StudioImageNotification.current?.finish(
+          token?.isCancelled == true ? '已取消' : '处理失败',
+        );
+        if (mounted && !dismissed) {
+          toast(context, describeError(e));
+        }
+      } finally {
+        if (uploadCopy != null) {
+          try {
+            final file = File(uploadCopy!);
+            if (await file.exists()) await file.delete();
+          } catch (_) {}
+        }
+        await endProcessing();
+        token = null;
         if (mounted) {
-          setState(() {
-            a = Adjustments();
-            strokes = [];
-          });
-          savedState = imageState;
-          toast(context, '已完成并保存到作品，可撤销返回原图');
+          taskTicker?.cancel();
+          setState(() => busy = false);
         }
       }
-
-      var didApply = false;
-      final response = await widget.api.generate(
-        prompt: instruction,
-        options: GenerationOptions(
-          width: requestOptions.width,
-          height: requestOptions.height,
-          count: 1,
-          quality: 'high',
-          format: 'png',
-          moderation: widget.store.defaults.moderation,
-        ),
-        inputs: [source],
-        mask: mask,
-        cancelToken: token,
-        operation: redraw
-            ? '高清重绘'
-            : portrait
-            ? 'AI 人像美化'
-            : lens
-            ? (night ? '传奇二瞬 · 夜景美化' : '传奇二瞬')
-            : '局部修图',
-        onStage: (stage) {
-          if (mounted && activity != stage)
-            setState(() {
-              activity = stage;
-              taskProgress = stageProgress(stage);
-              taskHistory.insert(0, stage);
-              if (taskHistory.length > 8) taskHistory.removeLast();
-            });
-        },
-        onResult: (result) async {
-          await applyReply(result);
-          didApply = true;
-        },
-      );
-      if (!didApply) await applyReply(response);
-    } catch (e) {
-      if (mounted && !dismissed) {
-        toast(context, describeError(e));
-      }
-    } finally {
-      if (uploadCopy != null) {
-        try {
-          final file = File(uploadCopy);
-          if (await file.exists()) await file.delete();
-        } catch (_) {}
-      }
-      await endProcessing();
-      token = null;
-      if (mounted) {
-        taskTicker?.cancel();
-        setState(() => busy = false);
-      }
-    }
+    });
   }
 
   Future<void> applyBokeh() async {
@@ -795,58 +814,66 @@ class _EditorScreenState extends State<EditorScreen>
     }
     taskTitle = '正在处理照片';
     beginTask('正在柔化离焦区域…');
-    try {
-      await beginProcessing(local: true);
-      final normalized = await renderEdited(path!, a);
-      final bytes = await compute(localBokeh, {
-        'bytes': normalized['bytes'],
-        'strength': bokehStrength,
-        'x': focusX,
-        'y': focusY,
-        'radius': focusRadius,
-      });
-      final next = await widget.store.writeImage(bytes, 'png');
-      remember();
-      await load(next, reset: false);
-      if (mounted) {
-        setState(() => a = Adjustments());
+    return StudioImageNotification.run('手动景深', () async {
+      try {
+        await beginProcessing(local: true);
+        StudioImageNotification.current?.update('正在本机处理照片');
+        final normalized = await renderEdited(path!, a);
+        final bytes = await compute(localBokeh, {
+          'bytes': normalized['bytes'],
+          'strength': bokehStrength,
+          'x': focusX,
+          'y': focusY,
+          'radius': focusRadius,
+        });
+        final next = await widget.store.writeImage(bytes, 'png');
+        remember();
+        await load(next, reset: false);
+        if (mounted) {
+          setState(() => a = Adjustments());
+        }
+      } catch (e) {
+        StudioImageNotification.current?.finish('处理失败');
+        if (mounted) {
+          toast(context, describeError(e));
+        }
+      } finally {
+        await endProcessing(local: true);
+        if (mounted) {
+          taskTicker?.cancel();
+          setState(() => busy = false);
+        }
       }
-    } catch (e) {
-      if (mounted) {
-        toast(context, describeError(e));
-      }
-    } finally {
-      await endProcessing(local: true);
-      if (mounted) {
-        taskTicker?.cancel();
-        setState(() => busy = false);
-      }
-    }
+    });
   }
 
   Future<void> applyPortrait() async {
     if (path == null || busy) return;
     taskTitle = '正在处理照片';
     beginTask('正在本机精修人像…');
-    try {
-      await beginProcessing(local: true);
-      final original = await renderEdited(path!, a);
-      final result = await compute(beautifyPortrait, {
-        'bytes': original['bytes'],
-        'style': portraitStyle,
-        'strength': portraitStrength,
-      });
-      final next = await widget.store.writeImage(result['bytes'], 'png');
-      remember();
-      await load(next, reset: false);
-      if (mounted) setState(() => a = Adjustments());
-    } catch (e) {
-      if (mounted) toast(context, describeError(e));
-    } finally {
-      await endProcessing(local: true);
-      taskTicker?.cancel();
-      if (mounted) setState(() => busy = false);
-    }
+    return StudioImageNotification.run('本机人像美化', () async {
+      try {
+        await beginProcessing(local: true);
+        StudioImageNotification.current?.update('正在本机处理照片');
+        final original = await renderEdited(path!, a);
+        final result = await compute(beautifyPortrait, {
+          'bytes': original['bytes'],
+          'style': portraitStyle,
+          'strength': portraitStrength,
+        });
+        final next = await widget.store.writeImage(result['bytes'], 'png');
+        remember();
+        await load(next, reset: false);
+        if (mounted) setState(() => a = Adjustments());
+      } catch (e) {
+        StudioImageNotification.current?.finish('处理失败');
+        if (mounted) toast(context, describeError(e));
+      } finally {
+        await endProcessing(local: true);
+        taskTicker?.cancel();
+        if (mounted) setState(() => busy = false);
+      }
+    });
   }
 
   Widget portraitControls() => Glass(
@@ -1068,141 +1095,152 @@ class _EditorScreenState extends State<EditorScreen>
             ],
           );
         }
-        return Column(
-          children: [
-            if (bounds.maxHeight > 450)
+        final inset = StudioTabInset.of(context);
+        final photoArea = (bounds.maxHeight - inset).clamp(180.0, 920.0);
+        final ratio = previewFraction ?? (expandControls ? .22 : .35);
+        return Padding(
+          padding: EdgeInsets.only(bottom: inset),
+          child: Column(
+            children: [
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 24),
-                child: header,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: photoPreview((photoArea * ratio).clamp(65.0, 370.0)),
               ),
-            if (!expandControls || tool == 2 || tool == 3)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                child: photoPreview(
-                  (bounds.maxHeight * (tool == 2 || tool == 3 ? .36 : .29))
-                      .clamp(100.0, 290.0),
+              Semantics(
+                label: '拖动调整照片预览大小',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onVerticalDragUpdate: (details) => setState(() {
+                    previewFraction =
+                        ((previewFraction ?? ratio) +
+                                details.delta.dy / photoArea)
+                            .clamp(.20, .58);
+                  }),
+                  child: SizedBox(
+                    height: 22,
+                    width: double.infinity,
+                    child: Center(
+                      child: Container(
+                        height: 4,
+                        width: 32,
+                        decoration: BoxDecoration(
+                          color: muted(context).withValues(alpha: .36),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            const SizedBox(height: 12),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Row(
-                children: [
-                  if (bounds.maxHeight <= 450) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Row(
+                  children: [
                     GlassIcon(
                       Icons.close_rounded,
                       tooltip: '关闭图片',
-                      onTap: loading || (busy && token == null)
-                          ? null
-                          : closeImage,
+                      onTap: loading ? null : closeImage,
                     ),
-                    const SizedBox(width: 8),
-                  ],
-                  GlassIcon(
-                    Icons.undo_rounded,
-                    tooltip: '撤销',
-                    onTap: busy || undo.isEmpty ? null : () => restore(false),
-                  ),
-                  const SizedBox(width: 8),
-                  GlassIcon(
-                    Icons.redo_rounded,
-                    tooltip: '重做',
-                    onTap: busy || redo.isEmpty ? null : () => restore(true),
-                  ),
-                  const Spacer(),
-                  if (tool != 2 && tool != 3) ...[
+                    const SizedBox(width: 5),
                     GlassIcon(
-                      expandControls
-                          ? Icons.keyboard_arrow_down_rounded
-                          : Icons.keyboard_arrow_up_rounded,
-                      tooltip: expandControls ? '显示照片预览' : '展开操作区',
-                      onTap: () =>
-                          setState(() => expandControls = !expandControls),
+                      Icons.undo_rounded,
+                      tooltip: '撤销',
+                      onTap: busy || undo.isEmpty ? null : () => restore(false),
                     ),
                     const SizedBox(width: 8),
+                    GlassIcon(
+                      Icons.redo_rounded,
+                      tooltip: '重做',
+                      onTap: busy || redo.isEmpty ? null : () => restore(true),
+                    ),
+                    const Spacer(),
+                    if (bounds.maxWidth >= 415 &&
+                        MediaQuery.textScalerOf(context).scale(1) <= 1.12)
+                      GlassIcon(
+                        Icons.fullscreen_rounded,
+                        tooltip: '查看大图',
+                        onTap: path == null
+                            ? null
+                            : () => showZoomImage(
+                                context,
+                                FileImage(File(path!)),
+                              ),
+                      ),
+
+                    if (tool != 2 && tool != 3) ...[
+                      GlassIcon(
+                        expandControls
+                            ? Icons.keyboard_arrow_down_rounded
+                            : Icons.keyboard_arrow_up_rounded,
+                        tooltip: expandControls ? '显示照片预览' : '展开操作区',
+                        onTap: () => setState(() {
+                          expandControls = !expandControls;
+                          previewFraction = null;
+                        }),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    GlassButton(
+                      '导出',
+                      primary: true,
+                      small: true,
+                      icon: Icons.ios_share_rounded,
+                      onTap: busy ? null : export,
+                    ),
                   ],
-                  GlassButton(
-                    '导出',
-                    primary: true,
-                    small: true,
-                    icon: Icons.ios_share_rounded,
-                    onTap: busy ? null : export,
-                  ),
-                ],
+                ),
               ),
-            ),
-            const SizedBox(height: 14),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: LayoutBuilder(
-                builder: (context, c) {
-                  final slot = math.max(
-                    56.0,
-                    MediaQuery.textScalerOf(context).scale(44) + 10,
-                  );
-                  return SizedBox(
-                    height: 66,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(minWidth: c.maxWidth),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            for (final i in [4, 5, 0, 1, 2, 3, 6])
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 2,
-                                ),
-                                child: GestureDetector(
-                                  onTap: busy
-                                      ? null
-                                      : () => setState(() => tool = i),
-                                  child: Glass(
-                                    radius: 16,
-                                    padding: EdgeInsets.zero,
-                                    tint: tool == i ? accent(context) : null,
-                                    opacity: tool == i ? 0.65 : null,
-                                    child: SizedBox(
-                                      width: slot - 4,
-                                      height: 64,
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
-                                        children: [
-                                          Icon(
-                                            [
-                                              Icons.tune_rounded,
-                                              Icons.palette_outlined,
-                                              Icons.crop_rounded,
-                                              Icons.brush_outlined,
-                                              Icons.auto_awesome_rounded,
-                                              Icons.face_retouching_natural,
-                                              Icons.hd_outlined,
-                                            ][i],
-                                            size: 21,
-                                            color: tool == i
-                                                ? primaryOn(
-                                                    context,
-                                                    opacity: .65,
-                                                  )
-                                                : ink(context),
-                                          ),
-                                          const SizedBox(height: 6),
-                                          Text(
-                                            [
-                                              '调色',
-                                              '色彩平衡',
-                                              '裁切',
-                                              '局部修图',
-                                              '传奇二瞬',
-                                              '人像美化',
-                                              '高清重绘',
-                                            ][i],
-                                            maxLines: 1,
-                                            style: TextStyle(
-                                              fontSize: 11,
+              const SizedBox(height: 8),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: LayoutBuilder(
+                  builder: (context, c) {
+                    final slot = math.max(
+                      56.0,
+                      MediaQuery.textScalerOf(context).scale(44) + 10,
+                    );
+                    return SizedBox(
+                      height: 51,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(minWidth: c.maxWidth),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              for (final i in [4, 5, 0, 1, 2, 3, 6])
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 2,
+                                  ),
+                                  child: GestureDetector(
+                                    onTap: busy
+                                        ? null
+                                        : () => setState(() => tool = i),
+                                    child: Glass(
+                                      radius: 16,
+                                      padding: EdgeInsets.zero,
+                                      tint: tool == i ? accent(context) : null,
+                                      opacity: tool == i ? 0.65 : null,
+                                      child: SizedBox(
+                                        width: slot - 4,
+                                        height: 50,
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          mainAxisAlignment:
+                                              MainAxisAlignment.center,
+                                          children: [
+                                            Icon(
+                                              [
+                                                Icons.tune_rounded,
+                                                Icons.palette_outlined,
+                                                Icons.crop_rounded,
+                                                Icons.brush_outlined,
+                                                Icons.auto_awesome_rounded,
+                                                Icons.face_retouching_natural,
+                                                Icons.hd_outlined,
+                                              ][i],
+                                              size: 18,
                                               color: tool == i
                                                   ? primaryOn(
                                                       context,
@@ -1210,68 +1248,85 @@ class _EditorScreenState extends State<EditorScreen>
                                                     )
                                                   : ink(context),
                                             ),
-                                          ),
-                                        ],
+                                            const SizedBox(height: 3),
+                                            Text(
+                                              [
+                                                '调色',
+                                                '色彩平衡',
+                                                '裁切',
+                                                '局部修图',
+                                                '传奇二瞬',
+                                                '人像美化',
+                                                '高清重绘',
+                                              ][i],
+                                              maxLines: 1,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                color: tool == i
+                                                    ? primaryOn(
+                                                        context,
+                                                        opacity: .65,
+                                                      )
+                                                    : ink(context),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 8),
-            Expanded(
-              child: ClipRect(
-                child: ListView(
-                  key: ValueKey(busy ? 'editor-task' : 'editor-tool-$tool'),
-                  padding: EdgeInsets.fromLTRB(
-                    24,
-                    0,
-                    24,
-                    28 + StudioTabInset.of(context),
-                  ),
-                  children: [
-                    switch (tool) {
-                      0 => adjustmentControls(),
-                      1 => balanceControls(),
-                      2 => cropControls(),
-                      3 => maskControls(),
-                      5 => portraitControls(),
-                      6 => Glass(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const SectionLabel('高清重绘'),
-                            cloudSpecifications(),
-                            const SizedBox(height: 14),
-                            GlassButton(
-                              '开始高清重绘',
-                              primary: true,
-                              icon: Icons.hd_outlined,
-                              onTap: () => cloudEdit(redraw: true),
-                            ),
-                          ],
-                        ),
-                      ),
-                      _ => lensControls(),
-                    },
-                    const SizedBox(height: 16),
-                    Text(
-                      '修改以副本保存，原图保留。',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 12, color: muted(context)),
-                    ),
-                  ],
+                    );
+                  },
                 ),
               ),
-            ),
-          ],
+              const SizedBox(height: 8),
+              Expanded(
+                child: ClipRect(
+                  child: ListView(
+                    key: ValueKey(busy ? 'editor-task' : 'editor-tool-$tool'),
+                    padding: EdgeInsets.fromLTRB(24, 0, 24, 20),
+                    children: [
+                      switch (tool) {
+                        0 => adjustmentControls(),
+                        1 => balanceControls(),
+                        2 => cropControls(),
+                        3 => maskControls(),
+                        5 => portraitControls(),
+                        6 => Glass(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const SectionLabel('高清重绘'),
+                              cloudSpecifications(),
+                              const SizedBox(height: 14),
+                              GlassButton(
+                                '开始高清重绘',
+                                primary: true,
+                                icon: Icons.hd_outlined,
+                                onTap: () => cloudEdit(redraw: true),
+                              ),
+                            ],
+                          ),
+                        ),
+                        _ => lensControls(),
+                      },
+                      const SizedBox(height: 16),
+                      Text(
+                        '修改以副本保存，原图保留。',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 12, color: muted(context)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
         );
       },
     );
@@ -1302,6 +1357,14 @@ class _EditorScreenState extends State<EditorScreen>
                       height: h,
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
+                        onTap:
+                            !busy &&
+                                tool != 2 &&
+                                tool != 3 &&
+                                !(tool == 4 && manualLens)
+                            ? () =>
+                                  showZoomImage(context, FileImage(File(path!)))
+                            : null,
                         onTapDown: tool == 4 && manualLens && !busy
                             ? (d) => setState(() {
                                 focusX = (d.localPosition.dx / w).clamp(0, 1);
@@ -1359,7 +1422,7 @@ class _EditorScreenState extends State<EditorScreen>
                                     crop.height,
                                   );
                                 }
-                                if (tool == 4) {
+                                if (tool == 4 && manualLens) {
                                   focusX = (d.localPosition.dx / w).clamp(0, 1);
                                   focusY = (d.localPosition.dy / h).clamp(0, 1);
                                 }
@@ -1426,89 +1489,112 @@ class _EditorScreenState extends State<EditorScreen>
   Widget adjustmentControls() => Column(
     children: [
       Glass(
+        blur: false,
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
         child: Column(
           children: [
+            SizedBox(
+              height: 58,
+              child: ListView.builder(
+                primary: false,
+                scrollDirection: Axis.horizontal,
+                itemCount: adjustmentNames.length,
+                itemBuilder: (_, i) {
+                  final selected = i == adjustment;
+                  final label = adjustmentNames[i];
+                  return Semantics(
+                    button: true,
+                    selected: selected,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () {
+                        if (StudioScope.of(context).haptics)
+                          HapticFeedback.selectionClick();
+                        setState(() => adjustment = i);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 9),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            AnimatedContainer(
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? Duration.zero
+                                  : const Duration(milliseconds: 160),
+                              width: 31,
+                              height: 31,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: selected
+                                    ? accent(context).withValues(alpha: .19)
+                                    : Colors.transparent,
+                                border: Border.all(
+                                  color: selected
+                                      ? accent(context).withValues(alpha: .45)
+                                      : muted(context).withValues(alpha: .16),
+                                ),
+                              ),
+                              child: Icon(
+                                _adjustIcon(i),
+                                size: 17,
+                                color: selected
+                                    ? accentInk(context)
+                                    : muted(context),
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            Text(
+                              label,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: selected
+                                    ? accentInk(context)
+                                    : muted(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 4),
             Row(
               children: [
-                Text(
-                  adjustmentNames[adjustment],
-                  style: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
+                Expanded(
+                  child: Text(
+                    adjustmentNames[adjustment],
+                    style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
-                const Spacer(),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
+                Text(
+                  '${(a.values[adjustment] * 100).round()}',
+                  style: TextStyle(color: accentInk(context)),
+                ),
+                const SizedBox(width: 6),
+                TextButton(
+                  onPressed: () {
                     remember();
                     setState(() => a.values[adjustment] = 0);
                   },
-                  child: Text(
-                    '重置',
-                    style: TextStyle(fontSize: 12, color: muted(context)),
-                  ),
+                  child: const Text('重置'),
                 ),
               ],
             ),
-            const SizedBox(height: 12),
-            GlassSlider(
+            PaintRuler(
               value: a.values[adjustment],
               min: adjustment >= 11 ? 0 : -1,
-              label: '调整强度',
-              onChangeStart: (_) => remember(),
-              onChanged: (v) => setState(() => a.values[adjustment] = v),
-            ),
-            const SizedBox(height: 13),
-            SizedBox(
-              height: 76 + MediaQuery.textScalerOf(context).scale(18),
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: adjustmentNames.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 11),
-                itemBuilder: (_, i) => GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(() => adjustment = i),
-                  child: SizedBox(
-                    width: math.max(
-                      72,
-                      MediaQuery.textScalerOf(context).scale(60),
-                    ),
-                    child: Column(
-                      children: [
-                        Glass(
-                          radius: 99,
-                          padding: const EdgeInsets.all(15),
-                          tint: i == adjustment ? accent(context) : null,
-                          child: Icon(
-                            _adjustIcon(i),
-                            size: 22,
-                            color: i == adjustment
-                                ? primaryOn(context, opacity: .25)
-                                : muted(context),
-                          ),
-                        ),
-                        const SizedBox(height: 9),
-                        Text(
-                          adjustmentNames[i],
-                          maxLines: 1,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: i == adjustment
-                                ? accentInk(context)
-                                : muted(context),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+              label: adjustmentNames[adjustment],
+              onStart: remember,
+              onChanged: (value) =>
+                  setState(() => a.values[adjustment] = value),
             ),
           ],
         ),
       ),
-      const SectionLabel('影调预设', caption: '从一种感觉开始'),
+      const SectionLabel('影调预设'),
       Wrap(
         alignment: WrapAlignment.center,
         spacing: 8,
@@ -1947,6 +2033,70 @@ class _EditorScreenState extends State<EditorScreen>
       ],
     ),
   );
+}
+
+class PaintRuler extends StatelessWidget {
+  const PaintRuler({
+    super.key,
+    required this.value,
+    required this.min,
+    required this.label,
+    required this.onStart,
+    required this.onChanged,
+  });
+  final double value, min;
+  final String label;
+  final VoidCallback onStart;
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 47,
+    child: CustomPaint(
+      painter: _ToneTicks(muted(context).withValues(alpha: .36)),
+      child: SliderTheme(
+        data: SliderTheme.of(context).copyWith(
+          trackHeight: 2,
+          inactiveTrackColor: Colors.transparent,
+          activeTrackColor: accent(context),
+          thumbColor: accentInk(context),
+        ),
+        child: Slider(
+          value: value,
+          min: min,
+          max: 1,
+          divisions: min == 0 ? 100 : 200,
+          semanticFormatterCallback: (v) => '$label ${(v * 100).round()}',
+          onChangeStart: (_) => onStart(),
+          onChanged: onChanged,
+        ),
+      ),
+    ),
+  );
+}
+
+class _ToneTicks extends CustomPainter {
+  const _ToneTicks(this.color);
+  final Color color;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1;
+    if (size.width < 40) return;
+    for (var i = 0; i <= 40; i++) {
+      final x = 24 + (size.width - 48) * i / 40;
+      final h = i % 5 == 0 ? 18.0 : 8.0;
+      canvas.drawLine(
+        Offset(x, (size.height - h) / 2),
+        Offset(x, (size.height + h) / 2),
+        paint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ToneTicks oldDelegate) => oldDelegate.color != color;
 }
 
 class _PhotoPainter extends CustomPainter {

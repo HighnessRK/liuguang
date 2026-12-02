@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,6 +13,7 @@ import 'gif_availability.dart';
 import 'models.dart';
 import 'store.dart';
 import 'updates.dart';
+import 'vector_image.dart';
 
 const chineseResponseInstruction =
     '请统一使用简体中文回复，即使输入使用其他语言。用户明确要求保留的原文、引号内的图片文字、专有名词、代码和参数保持原样。';
@@ -128,6 +131,11 @@ Map<String, dynamic> imagePayload(
     result.remove('output_compression');
     result.remove('moderation');
   }
+  if (options.format == 'svg') {
+    result.remove('size');
+    result['prompt'] = effectivePrompt(prompt, options.moderation);
+    result['output_format'] = 'svg';
+  }
   for (final entry in options.advanced.entries) {
     if (!{
       'seed',
@@ -153,6 +161,53 @@ Map<String, dynamic> imagePayload(
     };
     if (!valid) throw StudioException('专业参数 ${entry.key} 超出允许范围');
     result[entry.key] = value;
+  }
+  return result;
+}
+
+/// Restrict a night edit to sizes accepted by its configured image model.
+GenerationOptions compatibleNightOptions(
+  GenerationOptions source,
+  String model,
+) {
+  final result = GenerationOptions.fromJson(source.toJson());
+  final id = model.toLowerCase();
+  if (id.startsWith('gpt-image-2')) {
+    final scale = math.min(
+      1.0,
+      math.min(
+        3840 / math.max(result.width, result.height),
+        math.sqrt(8294400 / (result.width * result.height)),
+      ),
+    );
+    final ratio = switch (source.aspectLabel) {
+      '3:4' => (3, 4),
+      '4:3' => (4, 3),
+      '2:3' => (2, 3),
+      '3:2' => (3, 2),
+      '9:16' => (9, 16),
+      '16:9' => (16, 9),
+      _ => (1, 1),
+    };
+    if (scale < 1) {
+      final unit =
+          (math.min(result.width / ratio.$1, result.height / ratio.$2) *
+                  scale /
+                  16)
+              .floor() *
+          16;
+      result.width = unit * ratio.$1;
+      result.height = unit * ratio.$2;
+    }
+  } else if (id.startsWith('gpt-image-1')) {
+    final ratio = result.width / result.height;
+    final (w, h) = ratio > 1.15
+        ? (1536, 1024)
+        : ratio < .87
+        ? (1024, 1536)
+        : (1024, 1024);
+    result.width = w;
+    result.height = h;
   }
   return result;
 }
@@ -323,6 +378,13 @@ class StudioApi {
     if (config.protocol == ApiProtocol.chatImage && mask != null) {
       throw StudioException('对话生图接口没有标准蒙版协议，请为局部修图选择 Images 协议');
     }
+    if (options.format == 'svg' &&
+        (inputs.isNotEmpty ||
+            mask != null ||
+            config.protocol != ApiProtocol.gptImage ||
+            usesTinySnowImages(config))) {
+      throw StudioException('SVG 只支持兼容 GPT Image 协议的文生图，且服务商需要支持 SVG 输出');
+    }
     if (options.format == 'gif' && !store.gifEnabled) {
       throw StudioException(gifUnavailableMessage);
     }
@@ -343,7 +405,8 @@ class StudioApi {
     int? status;
     var cancelled = false;
     final validatesGif = options.format == 'gif' && onResult != null;
-    final task = StudioImageNotification(operation);
+    final parentTask = StudioImageNotification.current;
+    final task = parentTask ?? StudioImageNotification(operation);
     String? lastStage;
     void stage(String label) {
       if (label == lastStage) return;
@@ -353,7 +416,11 @@ class StudioApi {
     }
 
     try {
-      stage('正在准备生成规格 · ${options.size} · ${options.count} 张');
+      stage(
+        options.format == 'svg'
+            ? '正在准备 SVG 矢量图'
+            : '正在准备生成规格 · ${options.size} · ${options.count} 张',
+      );
       dynamic data;
       final prepared = <Map<String, dynamic>>[];
       if (inputs.length > 9) throw StudioException('底图与参考图合计不能超过九张');
@@ -576,6 +643,7 @@ class StudioApi {
         Map<String, dynamic>.from(data),
         cancelToken,
         onStage: stage,
+        vector: options.format == 'svg',
       );
       if (images.isEmpty) {
         throw StudioException('接口没有返回图片，可能选择了对话模型或错误的图片协议');
@@ -610,7 +678,8 @@ class StudioApi {
             : failure.replaceAll(config.key, '[已隐藏 Key]'),
       );
     } finally {
-      task.finish(failure == null ? '处理完成' : (cancelled ? '已取消' : '处理失败'));
+      if (parentTask == null)
+        task.finish(failure == null ? '处理完成' : (cancelled ? '已取消' : '处理失败'));
       watch.stop();
       await _record(
         config,
@@ -632,17 +701,21 @@ class StudioApi {
     Map<String, dynamic> data,
     CancelToken? token, {
     void Function(String)? onStage,
+    bool vector = false,
   }) async {
     final refs = <String>[];
     for (final item in (data['data'] as List? ?? [])) {
       if (item is Map) {
-        if (item['b64_json'] is String) {
+        if (vector && item['svg'] is String) {
+          refs.add('svg:${item['svg']}');
+        } else if (item['b64_json'] is String) {
           refs.add('base64:${item['b64_json']}');
         } else if (item['url'] is String) {
           refs.add(item['url']);
         }
       }
     }
+    if (vector && data['svg'] is String) refs.add('svg:${data['svg']}');
     for (final choice in (data['choices'] as List? ?? [])) {
       final message = choice['message'] as Map? ?? {};
       final content = message['content'];
@@ -675,7 +748,9 @@ class StudioApi {
         throw token!.cancelError!;
       }
       Uint8List bytes;
-      if (ref.startsWith('base64:')) {
+      if (vector && ref.startsWith('svg:')) {
+        bytes = Uint8List.fromList(utf8.encode(ref.substring(4)));
+      } else if (ref.startsWith('base64:')) {
         bytes = base64Decode(ref.substring(7).replaceAll(RegExp(r'\s'), ''));
       } else if (ref.startsWith('data:image/')) {
         bytes = base64Decode(
@@ -706,6 +781,12 @@ class StudioApi {
       }
       if (bytes.length > 60 * 1024 * 1024) {
         throw StudioException('单张图片超过 60 MB');
+      }
+      if (vector) {
+        final sanitized = sanitizeSvg(bytes);
+        if (sanitized == null)
+          throw ResultValidationException('接口未返回可安全显示的 SVG 矢量图');
+        bytes = Uint8List.fromList(utf8.encode(sanitized));
       }
       results.add(bytes);
     }
@@ -964,9 +1045,17 @@ String imageMime(Uint8List bytes) => switch (imageExtension(bytes)) {
   'jpg' => 'image/jpeg',
   'webp' => 'image/webp',
   'gif' => 'image/gif',
+  'svg' => 'image/svg+xml',
   _ => 'image/png',
 };
 String imageExtension(Uint8List b) {
+  if (b.isNotEmpty &&
+      b[0] == 60 &&
+      ascii
+          .decode(b.take(48).toList(), allowInvalid: true)
+          .trimLeft()
+          .startsWith('<svg'))
+    return 'svg';
   if (b.length >= 3 && b[0] == 255 && b[1] == 216) {
     return 'jpg';
   }
@@ -1078,7 +1167,24 @@ int? providerProgress(Object? raw) {
 class StudioImageNotification {
   StudioImageNotification(this.title) : id = ++_nextId;
 
-  static int _nextId = 0;
+  static int _nextId = DateTime.now().millisecondsSinceEpoch & 0x3fffffff;
+  static final _zoneKey = Object();
+  static StudioImageNotification? get current =>
+      Zone.current[_zoneKey] as StudioImageNotification?;
+
+  static Future<void> run(String title, Future<void> Function() action) async {
+    final task = StudioImageNotification(title);
+    task.update('正在准备任务');
+    try {
+      await runZoned(action, zoneValues: {_zoneKey: task});
+      task.finish('处理完成');
+    } catch (_) {
+      task.finish('处理失败');
+      rethrow;
+    }
+  }
+
+  bool _finished = false;
   final String title;
   final int id;
   String? _last;
@@ -1087,7 +1193,7 @@ class StudioImageNotification {
   static const _channel = MethodChannel('liuguang/native');
 
   void update(String detail) {
-    if (!Platform.isAndroid || _last == detail) return;
+    if (!Platform.isAndroid || _finished || _last == detail) return;
     final match = RegExp(r' (\d+)%$').firstMatch(detail);
     final now = _elapsed.elapsedMilliseconds;
     final phase = detail.replaceAll(RegExp(r' \d+%$'), '');
@@ -1107,7 +1213,8 @@ class StudioImageNotification {
   }
 
   void finish(String outcome) {
-    if (!Platform.isAndroid) return;
+    if (!Platform.isAndroid || _finished) return;
+    _finished = true;
     _channel
         .invokeMethod<void>('imageTaskFinish', {
           'id': id,

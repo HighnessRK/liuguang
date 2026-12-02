@@ -34,6 +34,36 @@ GenerationOptions stickerOptions(bool animated) => animated
       )
     : GenerationOptions(width: 4096, height: 4096, format: 'jpeg');
 
+/// Caption is the text the image may contain. Balanced parentheses direct the art.
+({String caption, String direction}) splitStickerCaption(String input) {
+  final chunks = <String>[];
+  final caption = StringBuffer();
+  final direction = StringBuffer();
+  var depth = 0;
+  for (final ch in input.characters) {
+    if ('(（'.contains(ch)) {
+      if (depth++ > 0) direction.write(ch);
+    } else if (')）'.contains(ch) && depth > 0) {
+      if (--depth == 0) {
+        final note = direction.toString().trim();
+        if (note.isNotEmpty) chunks.add(note);
+        direction.clear();
+      } else {
+        direction.write(ch);
+      }
+    } else if (depth > 0) {
+      direction.write(ch);
+    } else {
+      caption.write(ch);
+    }
+  }
+  if (direction.isNotEmpty) chunks.add(direction.toString().trim());
+  return (
+    caption: caption.toString().replaceAll(RegExp(r' +'), ' ').trim(),
+    direction: chunks.join('；'),
+  );
+}
+
 class DeepSeekStickerScreen extends StatefulWidget {
   final AppStore store;
   final StudioApi api;
@@ -170,8 +200,9 @@ class _DeepSeekStickerScreenState extends State<DeepSeekStickerScreen> {
       toast(context, gifUnavailableMessage);
       return;
     }
-    final caption = text.text.trim();
-    if (caption.isEmpty) {
+    final input = text.text.trim();
+    final (caption: caption, direction: direction) = splitStickerCaption(input);
+    if (caption.isEmpty && direction.isEmpty) {
       toast(context, '请先填写表情文本');
       return;
     }
@@ -202,74 +233,84 @@ class _DeepSeekStickerScreenState extends State<DeepSeekStickerScreen> {
     });
     var generationStarted = false;
     var describing = false;
-    try {
-      await beginProcessing();
-      final references = await referencePaths();
-      describing = true;
-      final brief = await widget.api.chat([
-        ChatMessage(
-          'user',
-          '设计表情包画面指令，明确动作、道具、表情、构图和文字位置。只输出生图提示词。\n角色设定：${profile.description}\n表情文字：$caption',
-        ),
-      ], cancelToken: cancel);
-      if (!mounted || cancel.isCancelled) return;
-      generationStarted = true;
-      Artwork? artwork;
-      await widget.api.generate(
-        prompt:
-            '$brief\n角色设定：${profile.description}\n画面文字：$caption\n'
-            '$stickerProps。smooth motion, consistent character。保持帧间一致性，统一角色外形、服装、配色、构图和文字位置。画面铺满画布，去除白边。',
-        options: options,
-        inputs: references,
-        cancelToken: cancel,
-        operation: kind,
-        onStage: (value) {
-          if (mounted)
-            setState(() {
-              stage = value;
-              progress = stageProgress(value) ?? progress;
-            });
-        },
-        onResult: (reply) async {
-          if (cancel.isCancelled) throw cancel.cancelError!;
-          if (mounted) {
-            setState(() {
-              stage = '正在校验并保存';
-              progress = null;
-            });
-          }
-          final bytes = reply.images.first;
-          if (animated) await compute(validateStickerGif, bytes);
-          if (cancel.isCancelled) throw cancel.cancelError!;
-          artwork = await saveArtwork(
-            widget.store,
-            bytes,
-            prompt: caption,
-            model: config.model,
-            kind: kind,
-            format: options.format,
-            parameters: options.toJson(),
-          );
-        },
-      );
-      await widget.store.prefs.setString('last_sticker_profile', profile.id);
-      if (mounted && artwork != null) Navigator.pop(context, artwork);
-    } catch (e) {
-      if (animated && !generationStarted && !cancel.isCancelled) {
-        await AppLog.record(
-          'sticker_gif_failure',
-          detail: describing
-              ? '对话模型未能生成表情包提示词。请检查对话模型配置及网络。'
-              : '应用未能准备表情角色的参考图。请检查参考图文件及存储空间。',
+    return StudioImageNotification.run(kind, () async {
+      try {
+        await beginProcessing();
+        final references = await referencePaths();
+        describing = true;
+        StudioImageNotification.current?.update('正在规划表情动作与构图');
+        final textRule = caption.isEmpty
+            ? '画面完全无文字，包括道具、背景、气泡和装饰。'
+            : '画面唯一允许出现的文字是 ${jsonEncode(caption)}，严格照录，不加字。';
+        final brief = await widget.api.chat([
+          ChatMessage(
+            'user',
+            '设计表情包画面指令，明确动作、道具、表情、构图和文字位置。只输出生图提示词。\n角色设定：${profile.description}\n画面动作指令：$direction\n文字约束：$textRule\n不要把动作指令写进画面。',
+          ),
+        ], cancelToken: cancel);
+        if (cancel.isCancelled) throw cancel.cancelError!;
+        if (!mounted) return;
+        generationStarted = true;
+        Artwork? artwork;
+        await widget.api.generate(
+          prompt:
+              '$brief\n角色设定：${profile.description}\n画面动作指令：$direction\n文字约束：$textRule 动作指令只控制表情和道具。\n'
+              '$stickerProps。smooth motion, consistent character。保持帧间一致性，统一角色外形、服装、配色、构图和文字位置。画面铺满画布，去除白边。',
+          options: options,
+          inputs: references,
+          cancelToken: cancel,
+          operation: kind,
+          onStage: (value) {
+            if (mounted)
+              setState(() {
+                stage = value;
+                progress = stageProgress(value) ?? progress;
+              });
+          },
+          onResult: (reply) async {
+            if (cancel.isCancelled) throw cancel.cancelError!;
+            if (mounted) {
+              setState(() {
+                stage = '正在校验并保存';
+                progress = null;
+              });
+            }
+            final bytes = reply.images.first;
+            if (animated) await compute(validateStickerGif, bytes);
+            if (cancel.isCancelled) throw cancel.cancelError!;
+            artwork = await saveArtwork(
+              widget.store,
+              bytes,
+              prompt: input,
+              model: config.model,
+              kind: kind,
+              format: options.format,
+              parameters: options.toJson(),
+            );
+          },
         );
+        await widget.store.prefs.setString('last_sticker_profile', profile.id);
+        if (mounted && artwork != null) Navigator.pop(context, artwork);
+      } catch (e) {
+        StudioImageNotification.current?.finish(
+          cancel.isCancelled ? '已取消' : '处理失败',
+        );
+        if (animated && !generationStarted && !cancel.isCancelled) {
+          await AppLog.record(
+            'sticker_gif_failure',
+            detail: describing
+                ? '对话模型未能生成表情包提示词。请检查对话模型配置及网络。'
+                : '应用未能准备表情角色的参考图。请检查参考图文件及存储空间。',
+          );
+        }
+        if (mounted) toast(context, describeError(e));
+      } finally {
+        elapsed.stop();
+        timer?.cancel();
+        await endProcessing();
+        if (mounted) setState(() => busy = false);
       }
-      if (mounted) toast(context, describeError(e));
-    } finally {
-      elapsed.stop();
-      timer?.cancel();
-      await endProcessing();
-      if (mounted) setState(() => busy = false);
-    }
+    });
   }
 
   @override

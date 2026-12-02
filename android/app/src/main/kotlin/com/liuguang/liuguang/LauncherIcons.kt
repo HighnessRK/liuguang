@@ -15,7 +15,7 @@ object LauncherIcons {
     fun apply(context: Context, id: String) {
         require(ids.contains(id)) { "Unknown launcher icon" }
         val manager = context.packageManager
-        fun component(key: String) = ComponentName(context,context.packageName + "." + name(key))
+        fun component(key: String) = ComponentName(context,LauncherIcons::class.java.packageName + "." + name(key))
         if(Build.VERSION.SDK_INT >= 33) {
             manager.setComponentEnabledSettings(ids.map { key -> PackageManager.ComponentEnabledSetting(
                 component(key), if(key == id) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,

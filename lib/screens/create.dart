@@ -435,123 +435,134 @@ class _CreateScreenState extends State<CreateScreen> {
         setState(() => seconds = elapsed.elapsed.inSeconds);
       }
     });
-    try {
-      await beginProcessing();
-      var requestPrompt = original;
-      if (professional && negative.text.trim().isNotEmpty) {
-        requestPrompt += '\n避免：${negative.text.trim()}';
-      }
-      if (settings.format == 'gif' && !supportsNativeGif(model)) {
-        throw StudioException('当前模型暂不支持 GIF');
-      }
-      final gifInput = animationInput;
-      if (settings.format == 'gif' && gifInput != null) {
-        setState(() => taskStage = '正在识图并设计动态提示词');
-        final description = await widget.api.describeImage(
-          gifInput,
-          goal: 'gif',
-          cancelToken: token,
-        );
-        final dimensions = await compute(
-          imageDimensions,
-          await File(gifInput).readAsBytes(),
-        );
-        settings.width = dimensions['width']!;
-        settings.height = dimensions['height']!;
-        requestPrompt =
-            '$requestPrompt\n\n动态图像建议（以用户要求为优先）：$description\n请基于原图设计自然连贯的动态变化，保留主体身份、构图与背景；请直接输出原生 GIF 动画，保持上传图片的原尺寸与画面比例，首尾尽可能连续。';
-      }
-      final saved = <Artwork>[];
-      Future<void> saveReply(ImageReply reply) async {
-        if (mounted) setState(() => taskStage = '正在保存到作品');
-        for (final bytes in reply.images) {
-          if (settings.format == 'gif' && imageExtension(bytes) != 'gif') {
-            throw StudioException('模型未返回原生 GIF，已停止，未用静态图冒充动图');
+    return StudioImageNotification.run(
+      settings.format == 'gif'
+          ? 'GIF 生成'
+          : (mode == 1 || references.isNotEmpty ? '图生图' : '文生图'),
+      () async {
+        try {
+          await beginProcessing();
+          var requestPrompt = original;
+          if (professional && negative.text.trim().isNotEmpty) {
+            requestPrompt += '\n避免：${negative.text.trim()}';
           }
-          saved.add(
-            await saveArtwork(
-              widget.store,
-              bytes,
-              prompt: settings.format == 'gif'
-                  ? requestPrompt.trim()
-                  : original,
-              model: model,
-              kind: settings.format == 'gif'
-                  ? 'GIF'
-                  : mode == 1
-                  ? '图生图'
-                  : '文生图',
-              format: settings.format == 'gif' ? null : settings.format,
-              quality: settings.compression,
-              parameters: {
-                ...settings.toJson(),
-                'references': references.length,
-                if (selectedMaterial != null) 'material': selectedMaterial,
-                'professional': professional,
-              },
-            ),
-          );
-        }
-      }
-
-      var didSave = false;
-      final reply = await widget.api.generate(
-        prompt: withMaterial(requestPrompt, selectedMaterial),
-        options: settings,
-        inputs: [if (mode == 1 && base != null) base!, ...references],
-        cancelToken: token,
-        operation: mode == 1 || references.isNotEmpty ? '图生图' : '文生图',
-        onStage: (stage) {
-          if (mounted && taskStage != stage)
-            setState(() {
-              taskStage = stage;
-              final phase = stage.replaceAll(RegExp(r' \d+%$'), '');
-              if (taskHistory.isNotEmpty &&
-                  taskHistory.first.replaceAll(RegExp(r' \d+%$'), '') ==
-                      phase) {
-                taskHistory[0] = stage;
-              } else {
-                taskHistory.insert(0, stage);
+          if (settings.format == 'gif' && !supportsNativeGif(model)) {
+            throw StudioException('当前模型暂不支持 GIF');
+          }
+          final gifInput = animationInput;
+          if (settings.format == 'gif' && gifInput != null) {
+            StudioImageNotification.current?.update('正在识图并设计动态提示词');
+            setState(() => taskStage = '正在识图并设计动态提示词');
+            final description = await widget.api.describeImage(
+              gifInput,
+              goal: 'gif',
+              cancelToken: token,
+            );
+            final dimensions = await compute(
+              imageDimensions,
+              await File(gifInput).readAsBytes(),
+            );
+            settings.width = dimensions['width']!;
+            settings.height = dimensions['height']!;
+            requestPrompt =
+                '$requestPrompt\n\n动态图像建议（以用户要求为优先）：$description\n请基于原图设计自然连贯的动态变化，保留主体身份、构图与背景；请直接输出原生 GIF 动画，保持上传图片的原尺寸与画面比例，首尾尽可能连续。';
+          }
+          final saved = <Artwork>[];
+          Future<void> saveReply(ImageReply reply) async {
+            if (mounted) setState(() => taskStage = '正在保存到作品');
+            for (final bytes in reply.images) {
+              if (settings.format == 'gif' && imageExtension(bytes) != 'gif') {
+                throw StudioException('模型未返回原生 GIF，已停止，未用静态图冒充动图');
               }
-              if (taskHistory.length > 8) taskHistory.removeLast();
-            });
-        },
-        onResult: (result) async {
-          await saveReply(result);
-          didSave = true;
-        },
-      );
-      if (!didSave) await saveReply(reply);
-      if (mounted) {
-        setState(() => results = saved);
-        final mismatch = saved.where(
-          (art) => !matchesRequestedAspect(
-            art.width,
-            art.height,
-            settings.width,
-            settings.height,
-          ),
-        );
-        if (mismatch.isNotEmpty) {
-          setState(
-            () => error =
-                '接口返回的画面比例与所选 ${settings.aspectLabel} 不一致（实际 ${mismatch.first.width}×${mismatch.first.height}）。已保存原始结果，未裁切或拉伸；请检查服务商对此模型的尺寸支持。',
+              saved.add(
+                await saveArtwork(
+                  widget.store,
+                  bytes,
+                  prompt: settings.format == 'gif'
+                      ? requestPrompt.trim()
+                      : original,
+                  model: model,
+                  kind: settings.format == 'gif'
+                      ? 'GIF'
+                      : mode == 1
+                      ? '图生图'
+                      : '文生图',
+                  format: settings.format == 'gif' ? null : settings.format,
+                  quality: settings.compression,
+                  parameters: {
+                    ...settings.toJson(),
+                    'references': references.length,
+                    if (selectedMaterial != null) 'material': selectedMaterial,
+                    'professional': professional,
+                  },
+                ),
+              );
+            }
+          }
+
+          var didSave = false;
+          final reply = await widget.api.generate(
+            prompt: withMaterial(requestPrompt, selectedMaterial),
+            options: settings,
+            inputs: [if (mode == 1 && base != null) base!, ...references],
+            cancelToken: token,
+            operation: mode == 1 || references.isNotEmpty ? '图生图' : '文生图',
+            onStage: (stage) {
+              if (mounted && taskStage != stage)
+                setState(() {
+                  taskStage = stage;
+                  final phase = stage.replaceAll(RegExp(r' \d+%$'), '');
+                  if (taskHistory.isNotEmpty &&
+                      taskHistory.first.replaceAll(RegExp(r' \d+%$'), '') ==
+                          phase) {
+                    taskHistory[0] = stage;
+                  } else {
+                    taskHistory.insert(0, stage);
+                  }
+                  if (taskHistory.length > 8) taskHistory.removeLast();
+                });
+            },
+            onResult: (result) async {
+              await saveReply(result);
+              didSave = true;
+            },
           );
-        } else {
-          toast(context, '已完成并保存 ${saved.length} 个作品');
+          if (!didSave) await saveReply(reply);
+          if (mounted) {
+            setState(() => results = saved);
+            final mismatch = saved.where(
+              (art) => !matchesRequestedAspect(
+                art.width,
+                art.height,
+                settings.width,
+                settings.height,
+              ),
+            );
+            if (mismatch.isNotEmpty) {
+              setState(
+                () => error =
+                    '接口返回的画面比例与所选 ${settings.aspectLabel} 不一致（实际 ${mismatch.first.width}×${mismatch.first.height}）。已保存原始结果，未裁切或拉伸；请检查服务商对此模型的尺寸支持。',
+              );
+            } else {
+              toast(context, '已完成并保存 ${saved.length} 个作品');
+            }
+          }
+        } catch (e) {
+          StudioImageNotification.current?.finish(
+            token?.isCancelled == true ? '已取消' : '处理失败',
+          );
+          if (mounted) {
+            setState(() => error = describeError(e));
+          }
+        } finally {
+          await endProcessing();
+          timer?.cancel();
+          if (mounted) {
+            setState(() => busy = false);
+          }
         }
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => error = describeError(e));
-      }
-    } finally {
-      await endProcessing();
-      timer?.cancel();
-      if (mounted) {
-        setState(() => busy = false);
-      }
-    }
+      },
+    );
   }
 
   @override

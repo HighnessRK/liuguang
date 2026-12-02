@@ -20,6 +20,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.liuguang.liuguang"
+        manifestPlaceholders["studioAppLabel"] = "琉光"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 29
@@ -54,6 +55,9 @@ android {
             signingConfig = signingConfigs.findByName("liuguangRelease") ?: signingConfigs.getByName("debug")
         }
         debug {
+            applicationIdSuffix = ".qa"
+            versionNameSuffix = "-qa"
+            manifestPlaceholders["studioAppLabel"] = "琉光测试版"
             signingConfig = signingConfigs.findByName("liuguangRelease") ?: signingConfigs.getByName("debug")
         }
         release {

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_miuix/miuix.dart' as mx;
 import 'package:liquid_glass_renderer/liquid_glass_renderer.dart' as lgr;
 
@@ -60,6 +61,15 @@ lgr.LiquidGlassSettings glassSettings(BuildContext context) {
   ).copyWith(contourStrength: .16, bevelShadowStrength: 0, highlight: .75);
 }
 
+double studioRadius(BuildContext context, double base) {
+  if (base >= 48) return base;
+  return switch (StudioScope.of(context).corners) {
+    StudioCorners.rounded => base,
+    StudioCorners.soft => base * 1.25,
+    StudioCorners.square => base * .58,
+  };
+}
+
 class Glass extends StatelessWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
@@ -86,7 +96,7 @@ class Glass extends StatelessWidget {
     final liquid = material == StudioMaterial.liquid;
     final gaussian = material == StudioMaterial.gaussian;
     final enhanced = material != null;
-    final r = BorderRadius.circular(radius);
+    final r = BorderRadius.circular(studioRadius(context, radius));
     final base = dark ? const Color(0xff263349) : Colors.white;
     final useLiveLens = liquid && liveBackdrop && !store.highContrast;
     final shift = (store.glassOpacity - .22) * .55;
@@ -129,7 +139,9 @@ class Glass extends StatelessWidget {
       // the page again for the moving selection indicator inside it.
       return lgr.LiquidGlassCapture(
         child: lgr.LiquidGlass.withOwnLayer(
-          shape: lgr.LiquidRoundedSuperellipse(borderRadius: radius),
+          shape: lgr.LiquidRoundedSuperellipse(
+            borderRadius: studioRadius(context, radius),
+          ),
           settings: glassSettings(context)
               .copyWith(refractionAmount: 60 * refraction),
           appearance: lgr.LiquidGlassAppearance(
@@ -162,7 +174,10 @@ class Glass extends StatelessWidget {
         ),
       ),
       child: liquid && !store.highContrast
-          ? CustomPaint(foregroundPainter: _GlassRim(radius, dark), child: body)
+          ? CustomPaint(
+              foregroundPainter: _GlassRim(studioRadius(context, radius), dark),
+              child: body,
+            )
           : body,
     );
     // Repeatable controls and moving surfaces use only their material finish.
@@ -542,9 +557,18 @@ class GlassSegments extends StatelessWidget {
                             ? Duration.zero
                             : const Duration(milliseconds: 165),
                         curve: studioEaseOut,
-                        child: DecoratedBox(
+                        child: AnimatedContainer(
+                          duration: reduce
+                              ? Duration.zero
+                              : const Duration(milliseconds: 165),
+                          curve: studioEaseOut,
                           decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(13),
+                            borderRadius: BorderRadius.horizontal(
+                              left: Radius.circular(selected == 0 ? 13 : 22),
+                              right: Radius.circular(
+                                selected == labels.length - 1 ? 13 : 22,
+                              ),
+                            ),
                             color: Colors.white.withValues(
                               alpha: isDark(context) ? .16 : .95,
                             ),
@@ -767,8 +791,65 @@ class GlassToggle extends StatelessWidget {
     this.activeTrackColor,
   });
   @override
-  Widget build(BuildContext context) =>
-      mx.MiuixSwitch(value: value, onChanged: onChanged);
+  Widget build(BuildContext context) {
+    final fill = activeTrackColor ?? accentInk(context);
+    final mutedTrack = muted(context).withValues(alpha: .17);
+    final time = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 210);
+    return Semantics(
+      toggled: value,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          if (StudioScope.of(context).haptics) HapticFeedback.selectionClick();
+          onChanged(!value);
+        },
+        child: SizedBox(
+          width: 54,
+          height: 42,
+          child: Center(
+            child: SizedBox(
+              height: 28,
+              child: AnimatedContainer(
+                duration: time,
+                decoration: BoxDecoration(
+                  color: value ? fill : mutedTrack,
+                  borderRadius: BorderRadius.circular(30),
+                ),
+                child: AnimatedAlign(
+                  duration: time,
+                  curve: Curves.easeOutBack,
+                  alignment: value
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 3),
+                    child: AnimatedContainer(
+                      duration: time,
+                      width: value ? 23 : 21,
+                      height: 22,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(value ? 8 : 13),
+                        color: Colors.white,
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x22000000),
+                            blurRadius: 3,
+                            offset: Offset(0, 1),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class TaskStatusCard extends StatefulWidget {
@@ -861,28 +942,7 @@ class _TaskStatusCardState extends State<TaskStatusCard>
             ],
           ),
           const SizedBox(height: 16),
-          if (percent != null)
-            TweenAnimationBuilder<double>(
-              tween: Tween(end: percent.clamp(0, 1)),
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 220),
-              builder: (context, value, _) => LinearProgressIndicator(
-                value: value,
-                color: accent(context),
-                backgroundColor: accent(context).withValues(alpha: .12),
-                minHeight: 4,
-                borderRadius: BorderRadius.circular(8),
-              ),
-            )
-          else
-            LinearProgressIndicator(
-              value: MediaQuery.disableAnimationsOf(context) ? 0 : null,
-              color: accent(context),
-              backgroundColor: accent(context).withValues(alpha: .12),
-              minHeight: 4,
-              borderRadius: BorderRadius.circular(8),
-            ),
+          _TideTrack(value: percent, ripple: controller),
           if (widget.history.length > 1) ...[
             const SizedBox(height: 12),
             Text(
@@ -921,6 +981,102 @@ class _TaskStatusCardState extends State<TaskStatusCard>
       ),
     );
   }
+}
+
+class _TideTrack extends StatelessWidget {
+  const _TideTrack({required this.value, required this.ripple});
+  final double? value;
+  final Animation<double> ripple;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final color = accentInk(context);
+    return Semantics(
+      value: value == null
+          ? '正在等待进度'
+          : '${(value!.clamp(0, 1) * 100).round()}%',
+      child: SizedBox(
+        height: 5,
+        child: RepaintBoundary(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(end: value?.clamp(0, 1) ?? .22),
+            curve: studioEaseOut,
+            duration: reduced
+                ? Duration.zero
+                : const Duration(milliseconds: 220),
+            builder: (_, progress, child) => CustomPaint(
+              painter: _TidePainter(
+                color,
+                progress,
+                value == null,
+                reduced,
+                ripple,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TidePainter extends CustomPainter {
+  _TidePainter(
+    this.color,
+    this.progress,
+    this.waiting,
+    this.reduced,
+    this.ripple,
+  ) : super(repaint: reduced ? null : ripple);
+  final Color color;
+  final double progress;
+  final bool waiting, reduced;
+  final Animation<double> ripple;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final track = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      const Radius.circular(6),
+    );
+    canvas.drawRRect(track, Paint()..color = color.withValues(alpha: .14));
+    if (progress <= 0) return;
+    final shift = waiting && !reduced
+        ? (1 - math.cos(ripple.value * math.pi * 2)) * .5 * (1 - progress)
+        : 0.0;
+    final span = Rect.fromLTWH(
+      size.width * shift,
+      0,
+      math.max(size.height, size.width * progress),
+      size.height,
+    );
+    final glint = reduced
+        ? .55
+        : .35 + math.sin(ripple.value * math.pi * 2) * .22;
+    final shader = LinearGradient(
+      colors: [
+        color.withValues(alpha: .64),
+        color,
+        Color.lerp(color, Colors.white, .37)!,
+        color,
+      ],
+      stops: [0, glint - .12, glint, 1],
+    ).createShader(span);
+    canvas.save();
+    canvas.clipRRect(track);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(span, const Radius.circular(6)),
+      Paint()..shader = shader,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_TidePainter other) =>
+      progress != other.progress ||
+      color != other.color ||
+      waiting != other.waiting ||
+      reduced != other.reduced;
 }
 
 class TaskPulse extends StatelessWidget {
@@ -1421,6 +1577,8 @@ class StudioBackground extends StatelessWidget {
                 painter: _BackgroundPainter(
                   isDark(context),
                   StudioScope.of(context).palette,
+                  StudioScope.of(context).backdrop,
+                  StudioScope.of(context).atmosphere,
                 ),
               ),
             ),
@@ -1435,11 +1593,50 @@ class StudioBackground extends StatelessWidget {
 class _BackgroundPainter extends CustomPainter {
   final bool dark;
   final String palette;
-  _BackgroundPainter(this.dark, this.palette);
+  final StudioBackdrop backdrop;
+  final double intensity;
+  _BackgroundPainter(this.dark, this.palette, this.backdrop, this.intensity);
   @override
   void paint(Canvas canvas, Size size) {
-    final alpha = dark ? .26 : .40;
+    if (backdrop == StudioBackdrop.plain) return;
+    final alpha = (dark ? .26 : .40) * intensity / .65;
     final colors = paletteById(palette).colors;
+    if (backdrop != StudioBackdrop.aurora) {
+      final area = Offset.zero & size;
+      final gradient = LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          Color(colors[0]).withValues(alpha: alpha * .85),
+          Color(colors[1]).withValues(alpha: alpha * .28),
+          Color(colors[3]).withValues(alpha: alpha * .68),
+        ],
+      );
+      canvas.drawRect(area, Paint()..shader = gradient.createShader(area));
+      if (backdrop == StudioBackdrop.gradient) return;
+      final layer = Paint()
+        ..color = Color(colors[2]).withValues(alpha: alpha * .27);
+      final w = size.width, h = size.height;
+      canvas.drawPath(
+        Path()
+          ..moveTo(0, h * .70)
+          ..lineTo(w * .68, 0)
+          ..lineTo(w, 0)
+          ..lineTo(w * .21, h)
+          ..lineTo(0, h)
+          ..close(),
+        layer,
+      );
+      canvas.drawPath(
+        Path()
+          ..moveTo(w * .55, h)
+          ..lineTo(w, h * .36)
+          ..lineTo(w, h)
+          ..close(),
+        layer,
+      );
+      return;
+    }
     final blobs = [
       (-70.0, -60.0, 320.0, Color(colors[0]), 1.0),
       (-90.0, 30.0, 300.0, Color(colors[1]), .9),
@@ -1465,7 +1662,10 @@ class _BackgroundPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BackgroundPainter old) =>
-      old.dark != dark || old.palette != palette;
+      old.dark != dark ||
+      old.palette != palette ||
+      old.backdrop != backdrop ||
+      old.intensity != intensity;
 }
 
 double? stageProgress(String stage) {

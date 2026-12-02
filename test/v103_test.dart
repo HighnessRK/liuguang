@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,7 +64,11 @@ void main() {
     'privacy uses readable cards and licenses open inside the studio theme',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
-      final store = AppStore()..prefs = await SharedPreferences.getInstance();
+      final sandbox = Directory.systemTemp.createTempSync('liuguang-widget-');
+      addTearDown(() => sandbox.delete(recursive: true));
+      final store = AppStore()
+        ..prefs = await SharedPreferences.getInstance()
+        ..directory = sandbox;
       LicenseRegistry.addLicense(() async* {
         yield const LicenseEntryWithLineBreaks([
           'studio-test-package',
@@ -93,7 +99,11 @@ void main() {
     'update notes use the same categorized chips as the version history',
     (tester) async {
       SharedPreferences.setMockInitialValues({});
-      final store = AppStore()..prefs = await SharedPreferences.getInstance();
+      final sandbox = Directory.systemTemp.createTempSync('liuguang-widget-');
+      addTearDown(() => sandbox.delete(recursive: true));
+      final store = AppStore()
+        ..prefs = await SharedPreferences.getInstance()
+        ..directory = sandbox;
       await tester.pumpWidget(LiuguangApp(store: store));
       await tester.pumpAndSettle();
       Navigator.of(tester.element(find.byType(StudioHome))).push(

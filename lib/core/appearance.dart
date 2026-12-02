@@ -1,5 +1,9 @@
 enum StudioMaterial { liquid, gaussian }
 
+enum StudioBackdrop { aurora, prism, gradient, plain }
+
+enum StudioCorners { rounded, soft, square }
+
 class StudioPalette {
   final String id, name;
   final int primary;
@@ -55,6 +59,30 @@ const studioPalettes = [
     0xffd6b4a4,
     0xffd19fa8,
     0xffe2c397,
+  ]),
+  StudioPalette('ink', '墨蓝静海', 0xff4e68bc, [
+    0xff779ae5,
+    0xff6b75b5,
+    0xff5963ad,
+    0xff70bdc1,
+  ]),
+  StudioPalette('apricot', '杏雨长街', 0xffa35f36, [
+    0xffefb18c,
+    0xffec9c95,
+    0xffe5b598,
+    0xffe3c5a4,
+  ]),
+  StudioPalette('moss', '春苔光影', 0xff54793d, [
+    0xffa5c289,
+    0xffc2ce95,
+    0xff8da88e,
+    0xffdeb97d,
+  ]),
+  StudioPalette('nebula', '失重紫夜', 0xff6755bc, [
+    0xff9379eb,
+    0xffd687d4,
+    0xff797eef,
+    0xff6dc4df,
   ]),
 ];
 

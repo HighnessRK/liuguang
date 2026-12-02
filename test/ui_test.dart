@@ -942,12 +942,12 @@ void main() {
       final glass = find
           .descendant(of: nav, matching: find.byType(Glass))
           .first;
-      expect(tester.getSize(glass).width, closeTo(335.4, .1));
-      expect(tester.getSize(glass).height, 60);
+      expect(tester.getSize(glass).width, closeTo(319.8, .1));
+      expect(tester.getSize(glass).height, 52);
       final center = tester.getCenter(nav);
       await tester.dragFrom(
         Offset(center.dx - 125, center.dy),
-        const Offset(190, 0),
+        const Offset(240, 0),
       );
       await tester.pumpAndSettle();
       expect(find.text('模型连接'), findsOneWidget);
@@ -958,7 +958,7 @@ void main() {
       await tester.tap(find.text('外观'));
       await tester.pumpAndSettle();
       expect(find.text('浅色模式'), findsOneWidget);
-      expect(find.text('主题氛围'), findsOneWidget);
+      expect(find.text('界面风格'), findsOneWidget);
       final advanced = find
           .descendant(
             of: find.byType(AppearanceSettings),
